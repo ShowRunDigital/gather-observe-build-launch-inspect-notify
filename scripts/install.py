@@ -18,6 +18,8 @@ Rules:
   * All or nothing. If any destination collides, is unsafe, or needs --update, nothing is written (exit 3).
   * A file is replaced only with --update, and only if its bytes are exactly what the record says this tool wrote.
     A file you edited, or one that was never installed by this tool, is left alone and reported.
+  * A file that already holds exactly this release's bytes is recorded as installed by this tool, so a later --update
+    may replace it. Delete the record entry (or the file) first if that file is yours.
   * Symlinked destinations, a target inside this repository, the filesystem root and your home directory are refused.
   * Refuses to install from a checkout whose generated files are out of date (run scripts/generate.py).
   * Writes are atomic (temp file, then rename), and an existing file is re-read just before it is replaced.
@@ -30,13 +32,14 @@ Standard library only, Python 3.11+. Runs on macOS, Linux and Windows.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -105,6 +108,24 @@ def path_problem(target: Path, rel: str) -> str | None:
     return None
 
 
+def writable_problem(target: Path, rel: str) -> str | None:
+    """Why the directory a file would go in cannot be written, or None. Checked before any write happens."""
+    cur = (target / rel).parent
+    while not cur.exists() and cur != target:
+        cur = cur.parent
+    if not os.access(cur, os.W_OK | os.X_OK):
+        return f"{cur.relative_to(target).as_posix() or '.'} is not writable"
+    return None
+
+
+def inside_target(rel: str) -> bool:
+    """A manifest key is a canonical relative path that stays under the target."""
+    if not rel or "\\" in rel or ":" in rel:
+        return False
+    path = PurePosixPath(rel)
+    return path.as_posix() == rel and not path.is_absolute() and ".." not in path.parts
+
+
 def load_manifest(target: Path) -> dict:
     path = target / MANIFEST
     if path.is_symlink():
@@ -116,6 +137,8 @@ def load_manifest(target: Path) -> dict:
         files, blocks = data["files"], data["blocks"]
         ok = isinstance(files, dict) and isinstance(blocks, dict)
         ok = ok and all(isinstance(k, str) and isinstance(v, str) for k, v in {**files, **blocks}.items())
+        if ok and not all(inside_target(k) for k in (*files, *blocks)):
+            raise Refused(f"{MANIFEST} names a path outside the project; fix or remove it")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise Refused(f"{MANIFEST} is unreadable or invalid ({exc.__class__.__name__}); fix or remove it") from exc
     if not ok:
@@ -139,11 +162,17 @@ def plan_file(target: Path, rel: str, text: str, manifest: dict) -> Item:
         return Item("file", rel, "unsafe", problem, text, sha(new))
     dest = target / rel
     if not dest.exists():
+        blocked = writable_problem(target, rel)
+        if blocked:
+            return Item("file", rel, "unsafe", blocked, text, sha(new))
         return Item("file", rel, "create", "new file", text, sha(new))
     cur = dest.read_bytes()
     if cur == new:
         return Item("file", rel, "current", "already this release", text, sha(new), cur)
     if manifest["files"].get(rel) == sha(cur):
+        blocked = writable_problem(target, rel)
+        if blocked:
+            return Item("file", rel, "unsafe", blocked, text, sha(new), cur)
         return Item("file", rel, "stale", "installed earlier, unedited", text, sha(new), cur)
     return Item(
         "file", rel, "collision", "exists and was not installed by this tool, or was edited", text, sha(new), cur
@@ -158,6 +187,9 @@ def plan_block(target: Path, rel: str, body: str, release: str, manifest: dict) 
         return Item("block", rel, "unsafe", problem, "", digest)
     dest = target / rel
     if not dest.exists():
+        blocked = writable_problem(target, rel)
+        if blocked:
+            return Item("block", rel, "unsafe", blocked, "", digest)
         return Item("block", rel, "create", "new file with the Warchief block", block, digest)
     raw = dest.read_bytes()
     if len(raw) > MAX_BYTES:
@@ -180,6 +212,9 @@ def plan_block(target: Path, rel: str, body: str, release: str, manifest: dict) 
         else:
             sep = "\n\n"
         out = lf + sep + block
+        blocked = writable_problem(target, rel)
+        if blocked:
+            return Item("block", rel, "unsafe", blocked, "", digest, raw)
         return Item("block", rel, "append", "append the Warchief block", _eol(out, crlf), digest, raw)
     if marks != 2 or len(found) != 1:
         return Item("block", rel, "unsafe", "Warchief markers are duplicated, missing or malformed", "", digest, raw)
@@ -190,6 +225,9 @@ def plan_block(target: Path, rel: str, body: str, release: str, manifest: dict) 
         return Item("block", rel, "current", "already this text", "", digest, raw)
     out = lf[: m.start()] + block.rstrip("\n") + lf[m.end() :]
     if manifest["blocks"].get(rel) == m.group("sha"):
+        blocked = writable_problem(target, rel)
+        if blocked:
+            return Item("block", rel, "unsafe", blocked, "", digest, raw)
         return Item("block", rel, "stale", "installed earlier, unedited", _eol(out, crlf), digest, raw)
     return Item("block", rel, "collision", "a block this tool has no record of installing", "", digest, raw)
 
@@ -233,24 +271,7 @@ def atomic_write(dest: Path, data: bytes) -> None:
             tmp.unlink()
 
 
-def apply_plan(target: Path, items: list[Item], manifest: dict, update: bool) -> int:
-    changed = 0
-    files, blocks = dict(manifest["files"]), dict(manifest["blocks"])
-    for item in items:
-        dest = target / item.rel
-        if item.state == "current":
-            (files if item.kind == "file" else blocks)[item.rel] = item.digest
-            continue
-        if item.state == "stale" and not update:
-            raise Refused(f"{item.rel} needs --update")
-        if item.old is not None and dest.read_bytes() != item.old:
-            raise Refused(f"{item.rel} changed while installing; re-run")
-        if item.state == "create" and dest.exists():
-            raise Refused(f"{item.rel} appeared while installing; re-run")
-        data = item.new.encode("utf-8")
-        atomic_write(dest, data)
-        (files if item.kind == "file" else blocks)[item.rel] = item.digest
-        changed += 1
+def save_manifest(target: Path, files: dict, blocks: dict) -> None:
     files = {k: v for k, v in files.items() if (target / k).is_file()}
     blocks = {k: v for k, v in blocks.items() if (target / k).is_file()}
     record = {
@@ -262,6 +283,37 @@ def apply_plan(target: Path, items: list[Item], manifest: dict, update: bool) ->
     mpath = target / MANIFEST
     if not mpath.exists() or mpath.read_text(encoding="utf-8") != text:
         atomic_write(mpath, text.encode("utf-8"))
+
+
+def apply_plan(target: Path, items: list[Item], manifest: dict, update: bool) -> int:
+    files, blocks = dict(manifest["files"]), dict(manifest["blocks"])
+    work = [i for i in items if i.state != "current"]
+    # Every check that can refuse runs before the first write, so a refusal never leaves a partial install.
+    for item in work:
+        dest = target / item.rel
+        if item.state == "stale" and not update:
+            raise Refused(f"{item.rel} needs --update")
+        if item.old is not None and dest.read_bytes() != item.old:
+            raise Refused(f"{item.rel} changed while installing; re-run")
+        if item.state == "create" and dest.exists():
+            raise Refused(f"{item.rel} appeared while installing; re-run")
+    for item in items:
+        if item.state == "current":
+            (files if item.kind == "file" else blocks)[item.rel] = item.digest
+    changed = 0
+    try:
+        for item in work:
+            atomic_write(target / item.rel, item.new.encode("utf-8"))
+            (files if item.kind == "file" else blocks)[item.rel] = item.digest
+            changed += 1
+    except OSError as exc:
+        with contextlib.suppress(OSError):  # best effort: the failure being reported is the one that matters
+            save_manifest(target, files, blocks)
+        raise OSError(
+            f"interrupted after {changed} of {len(work)} write(s) ({exc.__class__.__name__}: {exc}); "
+            "what was written is recorded, so fix the cause and re-run to finish"
+        ) from exc
+    save_manifest(target, files, blocks)
     return changed
 
 

@@ -155,6 +155,82 @@ class Collisions(InstallBase):
         self.assertIn("nothing was written", err)
 
 
+class MoreRefusals(InstallBase):
+    def test_a_regular_file_where_a_directory_belongs_is_refused_and_nothing_is_written(self):
+        (self.target / ".claude").write_text("not a directory\n", encoding="utf-8")
+        before = tree(self.target)
+        code, out, err = self.run_install("--apply")
+        self.assertEqual(code, 3)
+        self.assertIn("is not a directory", out)
+        self.assertEqual(tree(self.target), before)
+
+    def test_a_file_that_appears_between_the_plan_and_the_write_is_not_overwritten(self):
+        real = inst.build_plan
+        rel = ".claude/agents/builder.md"
+
+        def plan_then_create(*a, **kw):
+            result = real(*a, **kw)
+            (self.target / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.target / rel).write_bytes(b"created in the meantime\n")
+            return result
+
+        with mock.patch.object(inst, "build_plan", side_effect=plan_then_create):
+            code, _, err = self.run_install("--apply")
+        self.assertEqual(code, 3)
+        self.assertIn("appeared while installing", err)
+        self.assertEqual((self.target / rel).read_bytes(), b"created in the meantime\n")
+        self.assertFalse((self.target / inst.MANIFEST).exists())
+
+    @unittest.skipIf(
+        os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions, not root"
+    )
+    def test_an_unwritable_directory_is_refused_before_anything_is_written(self):
+        skills = self.target / ".claude" / "skills"
+        skills.mkdir(parents=True)
+        skills.chmod(0o555)
+        self.addCleanup(skills.chmod, 0o755)
+        before = tree(self.target)
+        code, out, err = self.run_install("--apply")
+        self.assertEqual(code, 3)
+        self.assertIn("not writable", out)
+        self.assertEqual(tree(self.target), before)
+
+    def test_a_failure_part_way_is_recorded_and_a_re_run_finishes_the_job(self):
+        real = os.replace
+        calls = {"n": 0}
+
+        def flaky(src, dst):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise OSError("disk went away")
+            return real(src, dst)
+
+        with mock.patch.object(inst.os, "replace", side_effect=flaky):
+            code, _, err = self.run_install("--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("interrupted after 2 of", err)
+        written = {rel for rel in self.manifest()["files"]}
+        self.assertEqual(len(written), 2)
+        for rel in written:
+            self.assertTrue((self.target / rel).is_file())
+        self.assertEqual([p for p in self.target.rglob("*") if p.name.endswith(".tmp")], [])
+        code, _, err = self.run_install("--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.run_install("--status")[0], 0)
+
+
+class Manifest(InstallBase):
+    def test_manifest_paths_that_leave_the_project_are_refused(self):
+        (self.target / ".goblin").mkdir()
+        for key in ("../outside.txt", "/etc/hosts", "a/../../b", "a\\b", "C:/x", "", "./a"):
+            record = {"files": {key: "0" * 64}, "blocks": {}}
+            (self.target / inst.MANIFEST).write_text(json.dumps(record), encoding="utf-8")
+            code, _, err = self.run_install("--apply", "--update")
+            self.assertEqual(code, 3, key)
+            self.assertIn("outside the project", err, key)
+        self.assertFalse((self.target / ".claude").exists())
+
+
 class Update(InstallBase):
     def make_stale_file(self):
         self.installed()
@@ -170,7 +246,7 @@ class Update(InstallBase):
         rel, old = self.make_stale_file()
         code, _, err = self.run_install("--apply")
         self.assertEqual(code, 3)
-        self.assertIn("--update", err)
+        self.assertIn("earlier release", err)
         self.assertEqual((self.target / rel).read_bytes(), old)
         code, _, _ = self.run_install("--apply", "--update")
         self.assertEqual(code, 0)
@@ -197,6 +273,15 @@ class Update(InstallBase):
         self.assertEqual(code, 3)
         self.assertIn("changed while installing", err)
         self.assertEqual((self.target / rel).read_bytes(), b"changed in the meantime\n")
+
+
+class ApplyPlanGuards(InstallBase):
+    def test_apply_plan_itself_refuses_a_stale_item_without_update(self):
+        item = inst.Item("file", "x.md", "stale", "old", "new", inst.sha("new"), b"old")
+        (self.target / "x.md").write_bytes(b"old")
+        with self.assertRaises(inst.Refused):
+            inst.apply_plan(self.target, [item], {"files": {}, "blocks": {}}, update=False)
+        self.assertEqual((self.target / "x.md").read_bytes(), b"old")
 
 
 class Blocks(InstallBase):
