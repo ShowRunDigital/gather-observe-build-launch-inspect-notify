@@ -52,7 +52,37 @@ Then:
 
 1. Open Claude Code in the project. The agents and packs are picked up automatically.
 2. Check the Warchief prompt took: ask "Describe the loop you run as Warchief." It should list the six G.O.B.L.I.N. steps and say that every piece of work needs an issue first. A session that cannot do that has not loaded the prompt.
-3. Optional: the guard hook is not installed by this script, because it needs this repository's `scripts/` and `models.json`. See `docs/hooks.md`.
+3. Add the guardrails below (`--harden`) before the first real task.
+
+### Guardrails for the project (`--harden`)
+
+The install above only adds the roles. `--harden` adds the boundaries around them, under the same rules (preview first, nothing written if anything collides, nothing replaced that you own):
+
+```
+python3 scripts/install.py --target /path/to/project --harden                  # preview
+python3 scripts/install.py --target /path/to/project --harden --apply
+python3 scripts/install.py --target /path/to/project --harden --guard-mode block --apply   # later, once the log justifies it
+```
+
+| What it adds | What it is for |
+|---|---|
+| Guard hook and its files in `.goblin/` (warn mode by default) | Flags a dispatch with no exact model or no issue, and the Warchief waiting in the foreground. A speed bump, not a boundary. |
+| Secret scan in `.goblin/bin/` and a `.githooks/pre-commit` hook | Blocks a commit that contains a secret. Pinned gitleaks, checked by hash. |
+| `.github/workflows/goblin-gate.yml` | Scans the full history for secrets and checks that each pull request links an issue. Its `Goblin gate` job is the one to require. |
+| Issue and pull request templates | Keep the issue-per-change rule. |
+| A marked block in `.gitignore` | Keeps `.env`, keys and the guard log out of commits. |
+| Deny rules in `.claude/settings.json` | Stop the session reading `.env` and key files, force-pushing, merging pull requests, deleting a repository or running `rm -rf`. Your own settings are kept; only missing rules and the GOBLIN hook entry are added, and a timestamped backup is written first. |
+
+The deny rules are prefix patterns, so a differently spelled command can get past them. They slow a mistake down; they are not the wall.
+
+What it leaves to you, and prints when it finishes:
+
+1. `git config core.hooksPath .githooks` in each clone, to turn the pre-commit hook on.
+2. Commit the new files and merge them through a pull request.
+3. Protect `main` on GitHub: require the `Goblin gate` check (and your own test jobs), up to date before merging, no force pushes or deletions. This is the real wall, because the agents have a shell.
+4. Give the Claude Code session a token with the least scope the task needs, or none.
+
+Add your own tests to the gate workflow (list the jobs in its `needs`), since the gate only knows about the checks it ships with. Re-run the same command with `--update` to move to a newer release.
 
 ### A first request
 

@@ -296,6 +296,7 @@ class TestWorkflowFiles(unittest.TestCase):
 
     def workflows(self):
         found = sorted((REPO / ".github" / "workflows").glob("*.yml"))
+        found.append(REPO / "templates" / "harden" / "goblin-gate.yml")  # shipped to other repos by install.py --harden
         self.assertTrue(found)  # collect loosely, assert strictly
         return found
 
@@ -369,6 +370,24 @@ class SecurityBaselineFiles(unittest.TestCase):
         self.assertIn("--staged", hook.read_text(encoding="utf-8"))
         if sys.platform != "win32":
             self.assertTrue(hook.stat().st_mode & 0o111, "the hook is not executable")
+
+    def test_neither_hook_reruns_the_scan_with_a_second_interpreter(self):
+        # `python3 x || python x` runs the scan twice when it finds a secret, and exits 127 where python is missing.
+        for hook in (REPO / ".githooks" / "pre-commit", REPO / "templates" / "harden" / "pre-commit"):
+            text = hook.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"python3?\b[^\n]*\|\|\s*python", hook.name)
+            self.assertIn("command -v python3", text, hook.name)
+            self.assertIn("exec ", text, hook.name)
+
+    def test_the_shipped_gate_requires_the_secret_scan_and_tolerates_only_a_skipped_link_check(self):
+        text = (REPO / "templates" / "harden" / "goblin-gate.yml").read_text(encoding="utf-8")
+        gate = job_block(text, "goblin-gate")
+        self.assertIn("name: Goblin gate", gate)
+        self.assertIn("needs: [secrets, pr-links]", gate)
+        script = script_of(gate)
+        self.assertIn('[ "$SECRETS" = success ]', script)
+        self.assertRegex(script, r'\[ "\$LINKS" = success \] \|\| \[ "\$LINKS" = skipped \]')
+        self.assertIn(".goblin/bin/secret_scan.py --history --strict", text)
 
     def test_gitignore_blocks_key_material(self):
         text = self.read(".gitignore")

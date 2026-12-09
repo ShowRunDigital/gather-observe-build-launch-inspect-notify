@@ -1,0 +1,13 @@
+# Secrets and key material
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+id_rsa*
+id_ed25519*
+credentials.json
+.goblin-state/
+.claude/settings.json.bak-*
