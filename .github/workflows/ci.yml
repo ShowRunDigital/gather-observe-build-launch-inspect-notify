@@ -17,6 +17,8 @@ jobs:
   test:
     name: test (${{ matrix.os }}, python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
+    # Running time only: a runner that never arrives is not covered by this.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
