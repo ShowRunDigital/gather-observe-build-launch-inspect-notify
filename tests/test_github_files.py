@@ -1,0 +1,127 @@
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "scripts"))
+
+import check_pr_links as links  # noqa: E402
+
+USES_RE = re.compile(r"^\s*-?\s*uses:\s*(?P<ref>\S+)\s*(?P<comment>#.*)?$", re.M)
+PINNED_RE = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
+
+
+def pr(body, user_type="User"):
+    return {"pull_request": {"body": body, "user": {"type": user_type}}}
+
+
+def run_blocks(text):
+    """The shell text of every `run:` step: the inline value plus any more-indented lines that follow it."""
+    lines, blocks = text.split("\n"), []
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*)(?:-\s+)?run:\s*(.*)$", line)
+        if not m:
+            continue
+        indent = len(m.group(1)) + (2 if line.lstrip().startswith("-") else 0)
+        body = [m.group(2)]
+        for nxt in lines[i + 1 :]:
+            if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
+                break
+            body.append(nxt)
+        blocks.append("\n".join(body).strip())
+    return blocks
+
+
+def unpinned_uses(text):
+    """The `uses:` references in a workflow that are not a full commit SHA with a version comment."""
+    bad = []
+    for m in USES_RE.finditer(text):
+        ref, comment = m.group("ref"), m.group("comment") or ""
+        if ref.startswith("./"):
+            continue
+        if not PINNED_RE.match(ref) or not re.match(r"#\s*v\d", comment):
+            bad.append(ref)
+    return bad
+
+
+class TestPrLinkCheck(unittest.TestCase):
+    def test_links_are_accepted(self):
+        for body in ("Closes #12", "refs #3", "Fixes #7 and more", "Resolves acme/tools#9", "text\n\nRefs #4\n"):
+            self.assertTrue(links.check(pr(body))[0], body)
+
+    def test_missing_or_fake_links_fail(self):
+        for body in ("", None, "no link here", "Refs #", "Closes #0", "see #12", "prefixes #12", "<!-- Refs #12 -->"):
+            self.assertFalse(links.check(pr(body))[0], repr(body))
+
+    def test_the_unfilled_template_fails(self):
+        template = (REPO / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+        self.assertFalse(links.check(pr(template))[0])
+
+    def test_bots_and_non_pull_request_events_are_exempt(self):
+        self.assertTrue(links.check(pr("bump", user_type="Bot"))[0])
+        self.assertTrue(links.check({"ref": "refs/heads/main"})[0])
+
+    def test_main_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good, bad = Path(tmp) / "good.json", Path(tmp) / "bad.json"
+            good.write_text(json.dumps(pr("Closes #1")), encoding="utf-8")
+            bad.write_text(json.dumps(pr("nothing")), encoding="utf-8")
+            self.assertEqual(links.main(["--event", str(good)]), 0)
+            self.assertEqual(links.main(["--event", str(bad)]), 1)
+            self.assertEqual(links.main(["--event", str(Path(tmp) / "missing.json")]), 2)
+
+
+class TestWorkflowFiles(unittest.TestCase):
+    def workflows(self):
+        found = sorted((REPO / ".github" / "workflows").glob("*.yml"))
+        self.assertTrue(found)  # collect loosely, assert strictly
+        return found
+
+    def test_every_action_is_pinned_to_a_commit_with_a_version_comment(self):
+        for wf in self.workflows():
+            self.assertEqual(unpinned_uses(wf.read_text(encoding="utf-8")), [], wf.name)
+
+    def test_the_pin_check_bites(self):
+        self.assertEqual(unpinned_uses("- uses: actions/checkout@v4\n"), ["actions/checkout@v4"])
+        self.assertEqual(unpinned_uses(f"- uses: actions/checkout@{'a' * 40}\n"), ["actions/checkout@" + "a" * 40])
+        self.assertEqual(unpinned_uses(f"- uses: actions/checkout@{'a' * 40} # v4.1.0\n"), [])
+
+    def test_every_workflow_declares_permissions(self):
+        for wf in self.workflows():
+            self.assertRegex(wf.read_text(encoding="utf-8"), r"(?m)^permissions:", wf.name)
+
+    def test_no_event_text_is_expanded_inside_a_run_block(self):
+        self.assertTrue(run_blocks((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")))
+        for wf in self.workflows():
+            for block in run_blocks(wf.read_text(encoding="utf-8")):
+                self.assertNotIn("github.event", block, wf.name)
+                self.assertNotIn("github.head_ref", block, wf.name)
+
+    def test_the_run_block_check_bites(self):
+        bad = (
+            "steps:\n"
+            "  - run: echo ${{ github.event.pull_request.title }}\n"
+            "  - name: x\n"
+            "    run: |\n"
+            "      echo ${{ github.head_ref }}\n"
+        )
+        blocks = run_blocks(bad)
+        self.assertEqual(len(blocks), 2)
+        self.assertTrue(all("${{" in b for b in blocks))
+        ok = "jobs:\n  a:\n    if: github.event_name == 'x'\n    steps:\n      - run: echo hi\n"
+        self.assertEqual(run_blocks(ok), ["echo hi"])
+
+    def test_issue_forms_have_required_fields(self):
+        for name in ("task.yml", "bug.yml"):
+            text = (REPO / ".github" / "ISSUE_TEMPLATE" / name).read_text(encoding="utf-8")
+            self.assertIn("required: true", text, name)
+            self.assertIn("Data check", text, name)
+        config = (REPO / ".github" / "ISSUE_TEMPLATE" / "config.yml").read_text(encoding="utf-8")
+        self.assertIn("blank_issues_enabled: false", config)
+
+
+if __name__ == "__main__":
+    unittest.main()
