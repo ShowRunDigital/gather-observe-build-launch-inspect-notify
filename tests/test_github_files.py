@@ -323,3 +323,52 @@ class TestWorkflowFiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecurityBaselineFiles(unittest.TestCase):
+    def read(self, rel):
+        return (REPO / rel).read_text(encoding="utf-8")
+
+    def test_security_workflow_scans_history_strictly_and_gates_code_scanning_on_public(self):
+        text = self.read(".github/workflows/security.yml")
+        self.assertIn("python scripts/secret_scan.py --history --strict", text)
+        self.assertIn("fetch-depth: 0", text)
+        for name in ("codeql", "dependency-review"):
+            self.assertRegex(job_block(text, name), r"!github\.event\.repository\.private", name)
+        self.assertNotRegex(job_block(text, "secrets"), r"(?m)^\s+if:")
+
+    def test_dependabot_covers_github_actions_with_a_cooldown(self):
+        text = self.read(".github/dependabot.yml")
+        self.assertIn("package-ecosystem: github-actions", text)
+        self.assertRegex(text, r"cooldown:\s*\n\s+default-days: 7")
+
+    def test_the_hook_calls_the_scanner_in_staged_mode(self):
+        hook = REPO / ".githooks" / "pre-commit"
+        self.assertIn("secret_scan.py", hook.read_text(encoding="utf-8"))
+        self.assertIn("--staged", hook.read_text(encoding="utf-8"))
+        if sys.platform != "win32":
+            self.assertTrue(hook.stat().st_mode & 0o111, "the hook is not executable")
+
+    def test_gitignore_blocks_key_material(self):
+        text = self.read(".gitignore")
+        for pattern in (".env", "*.pem", "*.key", "*.p12", "*.pfx"):
+            self.assertIn(pattern, text.split())
+
+    def test_security_policy_names_a_private_channel_and_no_personal_details(self):
+        text = self.read("SECURITY.md")
+        self.assertIn("Report a vulnerability", text)
+        self.assertNotRegex(text, r"@[\w.-]+\.\w+")
+        self.assertNotIn("github.com/", text)
+
+    def test_sandbox_policy_lists_every_role_and_matches_the_tool_lists(self):
+        text = self.read("policies/agent-sandbox.md")
+        for role in ("Gatherer", "Builder", "Inspector", "Warchief"):
+            self.assertIn(f"| {role}", text)
+        tools = {
+            "gatherer": '["read", "search", "web"]',
+            "builder": '["read", "search", "edit", "shell", "skills"]',
+            "inspector": '["read", "search", "shell", "skills"]',
+        }
+        for role, expected in tools.items():
+            self.assertIn(f"tools: {expected}", self.read(f"roles/{role}.md"), role)
+        self.assertNotIn("edit", re.search(r"\| Gatherer \|[^\n]*", text).group(0).split("|")[2])
