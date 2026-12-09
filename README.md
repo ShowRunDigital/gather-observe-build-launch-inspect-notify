@@ -46,7 +46,7 @@ python3 scripts/install.py --target /path/to/project --status        # is it cur
 
 It copies the agents (Gatherer, Builder, Inspector) and the packs into the project's `.claude/` (and `.codex/` and `.agents/` for Codex), and adds the Warchief prompt to the project's `CLAUDE.md` (or `AGENTS.md` for Codex) as a marked block. Your own text in that file is not touched, and a new file is created if there is none. It also writes `.goblin/install.json`, a record of what it installed. Commit that file along with the rest.
 
-Things it will not do: replace a file it did not install, replace one you edited, follow a symlink, or install into this repository, your home directory or the filesystem root. If anything collides, nothing is written. To move to a newer release later, pull this repository, run `scripts/generate.py --check`, and re-run the installer with `--update`.
+Things it will not do: replace a file it did not install, replace one you edited, follow a symlink, or install into this repository, your home directory or the filesystem root. If anything collides or a destination is unsafe or not writable, nothing is written. If a write fails part way (a full disk, say), the installer says how many files were written and records them, and re-running finishes the job. A file that already matches this release byte for byte is recorded as installed by the tool, so delete it first if it is yours and you do not want a later `--update` to replace it. To move to a newer release later, pull this repository, run `scripts/generate.py --check`, and re-run the installer with `--update`.
 
 Then:
 
