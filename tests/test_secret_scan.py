@@ -137,7 +137,12 @@ class Offline(unittest.TestCase):
 
 class Cli(unittest.TestCase):
     def test_dry_run_downloads_and_runs_nothing(self):
-        with mock.patch.object(ss, "download") as dl, mock.patch.object(ss.subprocess, "run") as run:
+        # platform.system() shells out on some Windows/Python combinations, so the platform lookup is fixed first.
+        with (
+            mock.patch.object(ss, "platform_key", return_value=("linux", "x64")),
+            mock.patch.object(ss, "download") as dl,
+            mock.patch.object(ss.subprocess, "run") as run,
+        ):
             self.assertEqual(ss.main(["--staged", "--dry-run"]), 0)
         dl.assert_not_called()
         run.assert_not_called()
