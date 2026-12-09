@@ -160,7 +160,9 @@ def policies_block(role, root):
 
 
 def _marker(source, release, digest):
-    return f"<!-- {GENERATED_MARK} (release {release}) from {source}. sha256:{digest}. Do not edit; run the generator. -->"
+    return (
+        f"<!-- {GENERATED_MARK} (release {release}) from {source}. sha256:{digest}. Do not edit; run the generator. -->"
+    )
 
 
 def strip_marker(text):
@@ -199,7 +201,10 @@ def render_claude_agent(role, models, root, release):
         raise GenerateError(f"roles/{role['file']}: tier {role['tier']!r} has no claude model in models.json")
     caps = [c for c in CAPABILITY_ORDER if c in role["tools"]]
     tools = ", ".join(t for c in caps for t in CLAUDE_TOOLS[c])
-    head = f"---\nname: {role['name']}\ndescription: {_q(role['description'])}\nmodel: {tier['claude']}\ntools: {tools}\n---"
+    head = (
+        f"---\nname: {role['name']}\ndescription: {_q(role['description'])}\n"
+        f"model: {tier['claude']}\ntools: {tools}\n---"
+    )
     tail = f"{role['body']}\n\n{policies_block(role, root)}\n"
     return seal(head, tail, f"roles/{role['file']}", release)
 

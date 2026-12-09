@@ -1,0 +1,16 @@
+[project]
+name = "goblin"
+version = "0.1.0"
+description = "G.O.B.L.I.N.: Gather, Observe, Build, Launch, Inspect, Notify. Agent roles and packs for scripting work."
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
