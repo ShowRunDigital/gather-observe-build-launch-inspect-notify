@@ -17,13 +17,25 @@ What this repository enforces, what it documents for the owner to apply, and wha
 
 Enable the hook once per checkout: `git config core.hooksPath .githooks`. Offline, the hook warns and allows the commit; CI still scans.
 
-## Owner actions (not done by an agent)
+## Applied on GitHub (settings, not files)
 
-Target for the default branch, taken from the SAFO standard:
+The repository is public. These settings live on GitHub, not in the repository, so a fork or a fresh copy does not inherit them. The owner approved each one in their own message; an agent applied them with the API and read each back.
 
-- Require the `CI green` check, up to date before merging (strict), conversation resolution on.
-- No force push, no deletion.
-- Require code-owner review once there is a second contributor.
-- Secret scanning and push protection on once the repository is public.
+| Setting | Value |
+|---|---|
+| Visibility | public |
+| Secret scanning and push protection | on |
+| Dependabot alerts (turns on the dependency graph) | on; `dependency review` in `security.yml` fails with a 403 without the graph |
+| `main`: required check | `CI green`, up to date before merging (strict) |
+| `main`: conversation resolution | required |
+| `main`: force push and deletion | off |
+| `main`: administrators | not enforced, so the owner can merge their own pull requests |
+| `main`: required reviews | none while there is one contributor |
 
-**Not possible today:** this repository is private on a plan without branch protection, secret scanning or code scanning (the API returns "Upgrade to GitHub Pro or make this repository public"). Until it is public or the plan changes, the gates above are a target and CI is the only check. Re-run the check after changing the plan or visibility.
+Every change to `main` goes through a pull request. Drift is not audited: re-read the rule with `gh api repos/OWNER/REPO/branches/main/protection` after changing the plan, the repository or the check names. The `CI green` name must match the job name in `ci.yml`.
+
+## Still open
+
+- Require code-owner review once there is a second contributor (CODEOWNERS is not written yet, see the issue tracking it).
+- CodeQL and dependency review run only on a public repository. If the repository goes private again, they skip and branch protection and secret scanning may stop being available.
+- A guard hook that blocks, and a sandbox that enforces the role table, are not built; both remain doctrine.

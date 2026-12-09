@@ -218,6 +218,13 @@ class TestWorkflowFiles(unittest.TestCase):
         self.assertEqual(matrix_problems(text), [])
         self.assertNotIn("macos", block)
 
+    def test_test_job_has_a_timeout(self):
+        block = job_block(self.ci(), "test")
+        m = re.search(r"(?m)^    timeout-minutes: (\d+)\s*$", block)
+        self.assertIsNotNone(m, "the test job has no job-level timeout-minutes")
+        self.assertLessEqual(int(m.group(1)), 15)
+        self.assertIsNone(re.search(r"timeout-minutes", job_block("jobs:\n  test:\n    runs-on: x\n", "test")))
+
     def test_the_matrix_check_bites(self):
         self.assertEqual(matrix_problems(self.ci()), [])
         base = "jobs:\n  test:\n    strategy:\n      matrix:\n"
