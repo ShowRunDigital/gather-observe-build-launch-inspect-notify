@@ -35,10 +35,24 @@ The workflow is called **G.O.B.L.I.N.**: Gather (find out what is needed), Obser
 
 ### One-time setup
 
-1. Open Claude Code in this repository. The agents in `.claude/agents/` (Gatherer, Builder, Inspector) and the packs in `.claude/skills/` are picked up automatically.
-2. Make your session the Warchief. Copy the text of `templates/warchief.md` (below its opening comment) into the `CLAUDE.md` of the repository where you will do the work. In this repository, `CLAUDE.md` already holds the working rules, so add it as its own section.
-3. Check it took: ask "Describe the loop you run as Warchief." It should list the six G.O.B.L.I.N. steps and say that every piece of work needs an issue first. A session that cannot do that has not loaded the prompt.
-4. Optional: install the guard hook in warn mode, as described under "Setting up your own checkout" below.
+Run these from a checkout of this repository, with `--target` pointing at the project where the scripts will be built. The installer previews by default and writes nothing until you add `--apply`.
+
+```
+python3 scripts/install.py --target /path/to/project                 # preview
+python3 scripts/install.py --target /path/to/project --apply         # install for Claude Code
+python3 scripts/install.py --target /path/to/project --adapter both --apply   # also Codex
+python3 scripts/install.py --target /path/to/project --status        # is it current?
+```
+
+It copies the agents (Gatherer, Builder, Inspector) and the packs into the project's `.claude/` (and `.codex/` and `.agents/` for Codex), and adds the Warchief prompt to the project's `CLAUDE.md` (or `AGENTS.md` for Codex) as a marked block. Your own text in that file is not touched, and a new file is created if there is none. It also writes `.goblin/install.json`, a record of what it installed. Commit that file along with the rest.
+
+Things it will not do: replace a file it did not install, replace one you edited, follow a symlink, or install into this repository, your home directory or the filesystem root. If anything collides, nothing is written. To move to a newer release later, pull this repository, run `scripts/generate.py --check`, and re-run the installer with `--update`.
+
+Then:
+
+1. Open Claude Code in the project. The agents and packs are picked up automatically.
+2. Check the Warchief prompt took: ask "Describe the loop you run as Warchief." It should list the six G.O.B.L.I.N. steps and say that every piece of work needs an issue first. A session that cannot do that has not loaded the prompt.
+3. Optional: the guard hook is not installed by this script, because it needs this repository's `scripts/` and `models.json`. See `docs/hooks.md`.
 
 ### A first request
 
@@ -106,7 +120,7 @@ On Windows use `python` or `py` in place of `python3`.
 | Add or change know-how | `packs/<name>/PACK.md` (needs `name`, `description`, `updated`) | Run the generator, then name the pack in a brief |
 | Change a rule every helper follows | `policies/<name>.md` | Run the generator. A new policy file is only used once it is named in `BASE_POLICIES` or `SHELL_POLICIES` in `scripts/generate.py`. |
 | Change a sentence several roles share | `fragments/<name>.md`, used in a role as a line `{{fragment:name}}`. Edit the fragment once, not the copies. | Run the generator |
-| Change the job card or the foreman's prompt | `templates/brief.md`, `templates/warchief.md` | Copy `warchief.md` into the session's `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex) |
+| Change the job card or the foreman's prompt | `templates/brief.md`, `templates/warchief.md` | Re-run `scripts/install.py --update --apply` on each project |
 | Change which model each tier uses | `models.json`. The OpenAI entries are placeholders until you set exact ids. | The guard hook only accepts models listed here |
 | Change CI or the security checks | `.github/workflows/`. Pin every action to a full commit SHA with a version comment (a test enforces it). | Open a pull request; CI must pass |
 
