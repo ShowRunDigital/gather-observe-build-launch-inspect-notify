@@ -28,7 +28,7 @@ Observe, Launch and Notify are steps the Warchief and the human own. A live run,
 2. Generator for Claude Code and OpenAI Codex, with a drift check (done)
 3. Two scripting packs (done)
 4. Warn-only guard hook and its installer (done; see `docs/hooks.md`)
-5. Issue and PR templates, Project board setup guide
+5. Issue and PR templates, CI, Project board setup guide (written; see `docs/board-setup.md`; not yet run on GitHub)
 
 ## Licence
 
