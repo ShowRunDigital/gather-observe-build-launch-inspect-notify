@@ -218,6 +218,13 @@ class TestWorkflowFiles(unittest.TestCase):
         self.assertEqual(set(_flow_list(block, "python")), WANTED_PYTHON)
         self.assertEqual(matrix_problems(text), [])
 
+    def test_test_job_has_a_timeout(self):
+        block = job_block(self.ci(), "test")
+        m = re.search(r"(?m)^    timeout-minutes: (\d+)\s*$", block)
+        self.assertIsNotNone(m, "the test job has no job-level timeout-minutes")
+        self.assertLessEqual(int(m.group(1)), 15)
+        self.assertIsNone(re.search(r"timeout-minutes", job_block("jobs:\n  test:\n    runs-on: x\n", "test")))
+
     def test_the_matrix_check_bites(self):
         good = self.ci()
         self.assertEqual(matrix_problems(good), [])
