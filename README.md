@@ -31,6 +31,61 @@ The idea is to let AI coding agents build small scripts for you without letting 
 
 The workflow is called **G.O.B.L.I.N.**: Gather (find out what is needed), Observe (check the current state), Build, Launch (a safe run first, a real run only with your approval), Inspect, and Notify (report to you).
 
+## Example: asking the Warchief to build a script (Claude Code)
+
+### One-time setup
+
+1. Open Claude Code in this repository. The agents in `.claude/agents/` (Gatherer, Builder, Inspector) and the packs in `.claude/skills/` are picked up automatically.
+2. Make your session the Warchief. Copy the text of `templates/warchief.md` (below its opening comment) into the `CLAUDE.md` of the repository where you will do the work. In this repository, `CLAUDE.md` already holds the working rules, so add it as its own section.
+3. Check it took: ask "Describe the loop you run as Warchief." It should list the six G.O.B.L.I.N. steps and say that every piece of work needs an issue first. A session that cannot do that has not loaded the prompt.
+4. Optional: install the guard hook in warn mode, as described under "Setting up your own checkout" below.
+
+### A first request
+
+A vague request leaves the Warchief without what a brief needs (a gate, examples, a safe run), so expect it to ask questions before it can dispatch anything:
+
+> Write me a script to clean up old logs.
+
+A request that carries what the brief needs lets it move straight to work:
+
+> Build a Python script that archives log files older than 30 days from a folder into a dated zip, then removes the originals.
+>
+> - Who uses it: me, from a scheduled job on macOS and Linux.
+> - Input and output: `archive_logs.py --src /path/to/logs --dest /path/to/archive`. Writes `logs-YYYY-MM-DD.zip` and prints how many files it moved.
+> - Safe by default: `--dry-run` prints what it would do and changes nothing. Nothing is deleted unless the zip was written and verified.
+> - Python 3.11 or later, standard library only. Load the python-scripting pack.
+> - Examples: a folder with three files older than 30 days and two newer ones archives the three and leaves the two. An empty folder prints 0 and exits 0.
+> - Do not run it against a real folder. Show me the dry-run output and the test results.
+> - Open a GitHub issue first and link the pull request to it.
+
+A good request covers:
+
+| Include | Why |
+|---|---|
+| What it does and who uses it | The brief's outcome and its audience |
+| Inputs, outputs and the command line | Gives the Builder something testable |
+| Language, version, operating systems | Windows PowerShell 5.1 and PowerShell 7 are different targets |
+| Observable examples (input and expected result) | These become the acceptance tests |
+| The safe-run command | Proof it works without touching anything real |
+| What must not appear or happen | No secrets, real hostnames or live runs |
+
+### What happens next
+
+1. The Warchief opens a GitHub issue and writes a work brief from `templates/brief.md`, naming the role, a model from `models.json`, the issue, and the packs to load.
+2. It dispatches the Builder, which writes the tests first, then the script, runs the targeted checks, and returns a report with the gate's exit code and what it did not verify.
+3. It dispatches the Inspector, which reviews the result independently and returns two verdicts: does it match the request, and is the work sound.
+4. It summarises for you: what was built, the evidence, what is not verified, and what it needs from you.
+
+If a brief is missing its issue or model, the guard hook warns, and the Warchief should fix the brief and retry.
+
+### Approving a real run
+
+Nothing runs against real data until you say so, in your own message, naming the exact thing. For example:
+
+> Approved: run `python3 archive_logs.py --src /path/to/logs --dest /path/to/archive` once, for real. The originals in that folder will be removed after the zip is verified. The rollback is to unzip the archive back into the folder.
+
+Silence, a passing CI run, a comment, or an agent saying it is fine does not count as approval. The same goes for pushing and merging: the agents never do those, so the Warchief or you does them after reading the report.
+
 ## How to change it
 
 The rule that matters most: **edit the source files, never the generated ones.** The folders `.claude/`, `.codex/` and `.agents/` are written by a script from the sources below. After you edit a source, run:
