@@ -14,7 +14,15 @@ import re
 import sys
 from pathlib import Path
 
-LINK_RE = re.compile(r"(?<![\w/#-])(?:refs|closes|fixes|resolves)[ \t]+(?:[\w.-]+/[\w.-]+)?#(?P<num>\d+)\b", re.I)
+LINK_RE = re.compile(
+    r"(?<![\w/#-])(?:refs|closes|fixes|resolves)[ \t]+(?:[\w.-]+/[\w.-]+)?#(?P<num>[0-9]+)(?!\w)", re.I
+)
+# Whatever starts first wins: an HTML comment (to its end, or to the end of the text if unterminated) or a fenced code
+# block (to its closing fence, or to the end of the text if unterminated).
+HIDDEN_RE = re.compile(
+    r"<!--.*?(?:-->|\Z)|^[ \t]{0,3}(?P<fence>`{3,}|~{3,}).*?(?:^[ \t]{0,3}(?P=fence)[`~]*[ \t]*$|\Z)",
+    re.S | re.M,
+)
 
 
 def check(event):
@@ -26,8 +34,9 @@ def check(event):
     if user.get("type") == "Bot":
         return True, "opened by a bot; exempt"
     body = pr.get("body") if isinstance(pr.get("body"), str) else ""
-    body = re.sub(r"<!--.*?-->", "", body, flags=re.S)  # the template's own hint comment is not a link
-    if any(int(m.group("num")) >= 1 for m in LINK_RE.finditer(body)):
+    body = HIDDEN_RE.sub("", body)  # the template's hint comment and quoted code are not links
+    # Valid when the digit string is not all zeros; never converted to int (a huge run would raise ValueError).
+    if any(m.group("num").strip("0") for m in LINK_RE.finditer(body)):
         return True, "links an issue"
     return False, "no linked issue: add `Closes #N` or `Refs #N` to the pull request description (no hidden work)"
 

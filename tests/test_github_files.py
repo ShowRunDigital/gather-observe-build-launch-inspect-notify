@@ -1,5 +1,7 @@
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,6 +35,26 @@ def run_blocks(text):
             body.append(nxt)
         blocks.append("\n".join(body).strip())
     return blocks
+
+
+def job_block(text, name):
+    """The text of one job under `jobs:` (its header line plus every line indented more than the header)."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if re.match(rf"^  {re.escape(name)}:\s*$", line):
+            body = [line]
+            for nxt in lines[i + 1 :]:
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= 2:
+                    break
+                body.append(nxt)
+            return "\n".join(body)
+    raise AssertionError(f"job {name!r} not found")
+
+
+def script_of(block):
+    """The shell text of the first `run:` step in a job block, without the YAML block-scalar marker."""
+    text = run_blocks(block)[0]
+    return re.sub(r"^[|>][+-]?\n?", "", text)
 
 
 def unpinned_uses(text):
@@ -73,8 +95,96 @@ class TestPrLinkCheck(unittest.TestCase):
             self.assertEqual(links.main(["--event", str(bad)]), 1)
             self.assertEqual(links.main(["--event", str(Path(tmp) / "missing.json")]), 2)
 
+    def test_a_huge_digit_run_is_a_clean_result(self):
+        for body in ("Closes #1" + "7" * 5000, "Closes #" + "0" * 5000):
+            result = links.check(pr(body))
+            self.assertIsInstance(result[0], bool)
+        self.assertTrue(links.check(pr("Closes #1" + "7" * 5000))[0])
+        self.assertFalse(links.check(pr("Closes #" + "0" * 5000))[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            ev = Path(tmp) / "huge.json"
+            ev.write_text(json.dumps(pr("Closes #1" + "7" * 5000)), encoding="utf-8")
+            self.assertEqual(links.main(["--event", str(ev)]), 0)
+
+    def test_links_in_code_fences_and_unterminated_comments_do_not_count(self):
+        for body in (
+            "```\nCloses #12\n```",
+            "~~~\nCloses #12\n~~~",
+            "```\nCloses #12",  # unterminated fence runs to the end
+            "text <!-- Closes #12",  # unterminated comment runs to the end
+            "<!-- hint --> <!-- Closes #12",
+        ):
+            self.assertFalse(links.check(pr(body))[0], repr(body))
+
+    def test_a_link_outside_fences_and_comments_still_counts(self):
+        for body in ("```\ncode\n```\nCloses #12", "<!-- hint -->\nCloses #12", "~~~\nx\n~~~\n\nRefs #3"):
+            self.assertTrue(links.check(pr(body))[0], repr(body))
+        self.assertTrue(links.check(pr("Closes #12"))[0])
+
+    def test_non_ascii_digits_do_not_count(self):
+        for body in ("Closes #\u0661\u0662", "Closes #1\u0662", "Closes #\uff11"):
+            self.assertFalse(links.check(pr(body))[0], repr(body))
+
 
 class TestWorkflowFiles(unittest.TestCase):
+    def ci(self):
+        return (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    def test_pull_request_trigger_reruns_when_the_description_is_edited(self):
+        m = re.search(r"(?m)^  pull_request:\n    types: \[([^\]]*)\]", self.ci())
+        self.assertIsNotNone(m, "pull_request needs an explicit types list")
+        types = {t.strip() for t in m.group(1).split(",")}
+        self.assertTrue({"opened", "synchronize", "reopened", "edited"} <= types, types)
+
+    def test_ci_green_job_structure(self):
+        block = job_block(self.ci(), "ci-green")
+        self.assertIn("name: CI green", block)
+        self.assertRegex(block, r"(?m)^    if: always\(\)\s*$")
+        m = re.search(r"(?m)^    needs: \[([^\]]*)\]", block)
+        self.assertIsNotNone(m)
+        self.assertEqual({n.strip() for n in m.group(1).split(",")}, {"test", "pr-links"})
+        self.assertIn("TEST: ${{ needs.test.result }}", block)
+        self.assertIn("LINKS: ${{ needs.pr-links.result }}", block)
+        self.assertIn('[ "$TEST" = success ]', script_of(block))
+
+    def test_pr_links_job_runs_the_link_check(self):
+        block = job_block(self.ci(), "pr-links")
+        self.assertIn("scripts/check_pr_links.py", script_of(block.split("- name: Check the pull request body")[1]))
+        self.assertNotIn("generate.py", block)
+        self.assertIn("github.event_name == 'pull_request'", block)
+
+    def test_job_block_helper_bites(self):
+        with self.assertRaises(AssertionError):
+            job_block("jobs:\n  a:\n    x: 1\n", "b")
+        text = "jobs:\n  a:\n    x: 1\n  b:\n    y: 2\n"
+        self.assertNotIn("y: 2", job_block(text, "a"))
+
+    def test_ci_green_script_truth_table(self):
+        sh = shutil.which("sh")
+        if sh is None:
+            self.skipTest("no sh on this platform")
+        script = script_of(job_block(self.ci(), "ci-green"))
+        cases = [
+            ("success", "success", 0),
+            ("success", "skipped", 0),
+            ("failure", "skipped", 1),
+            ("failure", "success", 1),
+            ("cancelled", "skipped", 1),
+            ("success", "failure", 1),
+            ("success", "cancelled", 1),
+            ("skipped", "skipped", 1),
+        ]
+        for test, link, want in cases:
+            proc = subprocess.run(
+                [sh, "-c", script],
+                env={"TEST": test, "LINKS": link, "PATH": "/usr/bin:/bin"},
+                timeout=30,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, want, f"TEST={test} LINKS={link}: {proc.stderr}")
+
     def workflows(self):
         found = sorted((REPO / ".github" / "workflows").glob("*.yml"))
         self.assertTrue(found)  # collect loosely, assert strictly
