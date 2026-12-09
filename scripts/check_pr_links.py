@@ -5,6 +5,9 @@ Reads the GitHub event file named by GITHUB_EVENT_PATH, or a file given with --e
 `Closes #N`, `Fixes #N` or `Resolves #N` (an `owner/repo#N` form also counts), with N at least 1. Pull requests opened
 by a bot (dependency updates) are exempt. Reads the body from the event file, never from a command line or shell
 expression, so a hostile body cannot inject anything.
+
+This is a hygiene check that a link is present in the description. It is not proof that the issue exists, is open or is
+related to the change, and it is not a security control.
 """
 
 import argparse
@@ -34,6 +37,7 @@ def check(event):
     if user.get("type") == "Bot":
         return True, "opened by a bot; exempt"
     body = pr.get("body") if isinstance(pr.get("body"), str) else ""
+    body = body.replace("\r\n", "\n").replace("\r", "\n")  # the web editor stores CRLF; the fence regex expects LF
     body = HIDDEN_RE.sub("", body)  # the template's hint comment and quoted code are not links
     # Valid when the digit string is not all zeros; never converted to int (a huge run would raise ValueError).
     if any(m.group("num").strip("0") for m in LINK_RE.finditer(body)):

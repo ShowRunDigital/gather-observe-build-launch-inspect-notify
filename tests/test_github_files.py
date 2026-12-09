@@ -121,6 +121,27 @@ class TestPrLinkCheck(unittest.TestCase):
             self.assertTrue(links.check(pr(body))[0], repr(body))
         self.assertTrue(links.check(pr("Closes #12"))[0])
 
+    def test_crlf_and_cr_line_endings_behave_like_lf(self):
+        accepted = (
+            "Closes #12",
+            "```\r\nx\r\n```\r\nCloses #12",
+            "<!-- Closes #11 -->\r\nCloses #12",
+            "```\rx\r```\rCloses #12",
+        )
+        rejected = (
+            "```\r\nCloses #12\r\n```",
+            "```\r\nCloses #12",
+            "<!-- Closes #11 -->\r\nno link",
+        )
+        for body in accepted:
+            self.assertTrue(links.check(pr(body))[0], repr(body))
+        for body in rejected:
+            self.assertFalse(links.check(pr(body))[0], repr(body))
+
+    def test_the_docstring_states_this_is_a_hygiene_check(self):
+        self.assertIn("hygiene", links.__doc__)
+        self.assertIn("not a security control", links.__doc__)
+
     def test_non_ascii_digits_do_not_count(self):
         for body in ("Closes #\u0661\u0662", "Closes #1\u0662", "Closes #\uff11"):
             self.assertFalse(links.check(pr(body))[0], repr(body))
