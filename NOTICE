@@ -1,0 +1,9 @@
+G.O.B.L.I.N. (Gather, Observe, Build, Launch, Inspect, Notify)
+Copyright 2026 The G.O.B.L.I.N. contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The design borrows ideas, and in places adapts text, from two Apache-2.0 projects
+by ChiefGyk3D: the Department of Internal Arguments (role, pack, policy and report
+conventions) and Scrum Around and Find Out (routing, hook guard and no-hidden-work
+rules). Those projects are not bundled here.
