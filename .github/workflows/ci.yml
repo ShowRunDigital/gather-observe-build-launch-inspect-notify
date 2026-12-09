@@ -20,12 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.13"]
-        exclude:
-          # macOS arm64 runner capacity is short: macOS keeps one Python version (3.13).
-          - os: macos-15
-            python: "3.11"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,6 +29,30 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+      - name: Install lint tool
+        run: python -m pip install ruff
+      - name: Lint
+        run: ruff check .
+      - name: Format
+        run: ruff format --check .
+      - name: Generated adapters are up to date
+        run: python scripts/generate.py --check
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
+  # macOS arm64 runner capacity is short: a job can wait for a runner until GitHub cancels it. This job still runs and
+  # reports, but CI green does not wait for it, so a runner shortage cannot block a merge. A red result here is
+  # the owner's to look at.
+  test-macos:
+    name: test (macos-15, python 3.13), not required
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
       - name: Install lint tool
         run: python -m pip install ruff
       - name: Lint
