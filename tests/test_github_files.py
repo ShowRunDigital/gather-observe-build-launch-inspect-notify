@@ -69,15 +69,15 @@ def unpinned_uses(text):
     return bad
 
 
-WANTED_OS = {"ubuntu-latest", "windows-latest", "macos-latest"}
+WANTED_OS = {"ubuntu-latest", "windows-latest", "macos-15"}
 WANTED_PYTHON = {"3.11", "3.13"}
-WANTED_EXCLUDES = [("macos-latest", "3.11")]
+WANTED_EXCLUDES = [("macos-15", "3.11")]
 WANTED_EFFECTIVE = {
     ("ubuntu-latest", "3.11"),
     ("ubuntu-latest", "3.13"),
     ("windows-latest", "3.11"),
     ("windows-latest", "3.13"),
-    ("macos-latest", "3.13"),
+    ("macos-15", "3.13"),
 }
 
 
@@ -222,15 +222,15 @@ class TestWorkflowFiles(unittest.TestCase):
         good = self.ci()
         self.assertEqual(matrix_problems(good), [])
         base = "jobs:\n  test:\n    strategy:\n      matrix:\n"
-        lists = '        os: [ubuntu-latest, windows-latest, macos-latest]\n        python: ["3.11", "3.13"]\n'
+        lists = '        os: [ubuntu-latest, windows-latest, macos-15]\n        python: ["3.11", "3.13"]\n'
         entry = '          - os: {}\n            python: "{}"\n'
-        one = base + lists + "        exclude:\n" + entry.format("macos-latest", "3.11")
+        one = base + lists + "        exclude:\n" + entry.format("macos-15", "3.11")
         self.assertEqual(matrix_problems(one), [])
-        both = one + entry.format("macos-latest", "3.13")
+        both = one + entry.format("macos-15", "3.13")
         self.assertTrue(matrix_problems(both))
         for os_name in ("ubuntu-latest", "windows-latest"):
             self.assertTrue(matrix_problems(one + entry.format(os_name, "3.11")), os_name)
-        no_macos = one.replace(", macos-latest]", "]")
+        no_macos = one.replace(", macos-15]", "]")
         self.assertTrue(matrix_problems(no_macos))
         self.assertTrue(matrix_problems(base + lists))
         self.assertTrue(matrix_problems(one.replace('"3.11"\n', '"3.13"\n')))
