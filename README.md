@@ -20,12 +20,12 @@ Observe, Launch and Notify are steps the Warchief and the human own. A live run,
 - `roles/` agent personas (sources). `policies/` rules appended to every role. `fragments/` shared snippets spliced in with `{{fragment:NAME}}`.
 - `templates/` the Warchief prompt and the work brief. `models.json` pins model ids per host.
 - `packs/` domain knowledge loaded on demand (planned: `python-scripting`, `powershell-scripting`).
-- Generated host files (`.claude/`, `.agents/`, `AGENTS.md`) come from the sources; never edit them by hand.
+- Generated host files (`.claude/`, `.codex/`, `.agents/`) come from the sources via `python3 scripts/generate.py`; never edit them by hand. `python3 scripts/generate.py --check` fails on drift.
 
 ## Roadmap
 
 1. Roles, policies, brief and Warchief prompt (done)
-2. Generator for Claude Code and OpenAI Codex, with a drift check
+2. Generator for Claude Code and OpenAI Codex, with a drift check (done)
 3. Two scripting packs
 4. Warn-only guard hook and its installer
 5. Issue and PR templates, Project board setup guide
