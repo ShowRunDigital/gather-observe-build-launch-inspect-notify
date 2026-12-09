@@ -1,0 +1,5 @@
+#!/bin/sh
+# Secret scan of the staged changes. Enable once per checkout: git config core.hooksPath .githooks
+# The logic lives in scripts/secret_scan.py so the hook and CI use the same pinned gitleaks.
+root=$(git rev-parse --show-toplevel) || exit 1
+python3 "$root/scripts/secret_scan.py" --staged || python "$root/scripts/secret_scan.py" --staged
