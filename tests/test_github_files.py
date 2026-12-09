@@ -69,6 +69,49 @@ def unpinned_uses(text):
     return bad
 
 
+WANTED_OS = {"ubuntu-latest", "windows-latest", "macos-latest"}
+WANTED_PYTHON = {"3.11", "3.13"}
+WANTED_EXCLUDES = [("macos-latest", "3.11")]
+WANTED_EFFECTIVE = {
+    ("ubuntu-latest", "3.11"),
+    ("ubuntu-latest", "3.13"),
+    ("windows-latest", "3.11"),
+    ("windows-latest", "3.13"),
+    ("macos-latest", "3.13"),
+}
+
+
+def _flow_list(block, key):
+    m = re.search(rf"(?m)^        {key}: \[([^\]]*)\]\s*$", block)
+    if not m:
+        return None
+    return [v.strip().strip("\"'") for v in m.group(1).split(",") if v.strip()]
+
+
+def matrix_problems(text):
+    """What is wrong with the `test` job matrix: the lists, the exclude entries and the effective combinations."""
+    block = job_block(text, "test")
+    problems = []
+    oses, pythons = _flow_list(block, "os"), _flow_list(block, "python")
+    if oses is None or pythons is None:
+        return ["the os or python list is missing"]
+    if set(oses) != WANTED_OS:
+        problems.append(f"os list is {sorted(oses)}")
+    if set(pythons) != WANTED_PYTHON:
+        problems.append(f"python list is {sorted(pythons)}")
+    section = re.search(r"(?m)^        exclude:\s*\n((?:^          .*\n?)*)", block)
+    body = section.group(1) if section else ""
+    excludes = re.findall(r"(?m)^          - os: (\S+)\n            python: [\"']?([\d.]+)[\"']?\s*$", body)
+    if len(excludes) != body.count("- "):
+        problems.append("an exclude entry is not in the expected `- os:` / `python:` form")
+    if excludes != WANTED_EXCLUDES:
+        problems.append(f"exclude list is {excludes}")
+    effective = {(o, p) for o in oses for p in pythons} - set(excludes)
+    if effective != WANTED_EFFECTIVE:
+        problems.append(f"effective matrix is {sorted(effective)}")
+    return problems
+
+
 class TestPrLinkCheck(unittest.TestCase):
     def test_links_are_accepted(self):
         for body in ("Closes #12", "refs #3", "Fixes #7 and more", "Resolves acme/tools#9", "text\n\nRefs #4\n"):
@@ -167,6 +210,30 @@ class TestWorkflowFiles(unittest.TestCase):
         self.assertIn("TEST: ${{ needs.test.result }}", block)
         self.assertIn("LINKS: ${{ needs.pr-links.result }}", block)
         self.assertIn('[ "$TEST" = success ]', script_of(block))
+
+    def test_matrix_runs_macos_on_one_python_and_the_rest_on_both(self):
+        text = self.ci()
+        block = job_block(text, "test")
+        self.assertEqual(set(_flow_list(block, "os")), WANTED_OS)
+        self.assertEqual(set(_flow_list(block, "python")), WANTED_PYTHON)
+        self.assertEqual(matrix_problems(text), [])
+
+    def test_the_matrix_check_bites(self):
+        good = self.ci()
+        self.assertEqual(matrix_problems(good), [])
+        base = "jobs:\n  test:\n    strategy:\n      matrix:\n"
+        lists = '        os: [ubuntu-latest, windows-latest, macos-latest]\n        python: ["3.11", "3.13"]\n'
+        entry = '          - os: {}\n            python: "{}"\n'
+        one = base + lists + "        exclude:\n" + entry.format("macos-latest", "3.11")
+        self.assertEqual(matrix_problems(one), [])
+        both = one + entry.format("macos-latest", "3.13")
+        self.assertTrue(matrix_problems(both))
+        for os_name in ("ubuntu-latest", "windows-latest"):
+            self.assertTrue(matrix_problems(one + entry.format(os_name, "3.11")), os_name)
+        no_macos = one.replace(", macos-latest]", "]")
+        self.assertTrue(matrix_problems(no_macos))
+        self.assertTrue(matrix_problems(base + lists))
+        self.assertTrue(matrix_problems(one.replace('"3.11"\n', '"3.13"\n')))
 
     def test_pr_links_job_runs_the_link_check(self):
         block = job_block(self.ci(), "pr-links")
