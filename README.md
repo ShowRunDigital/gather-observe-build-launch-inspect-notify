@@ -15,21 +15,21 @@ Status: the scaffold is complete. Roles, policies, templates, the generator, two
 
 Observe, Launch and Notify are steps the Warchief and the human own. A live run, a push or a merge always needs the human's own approval.
 
-## How it works, like you're five
+## How it works
 
-Imagine you want a helper robot to build you a small tool, but you do not want it to break anything or wander off. So you set up a tiny workshop with rules.
+The idea is to let AI coding agents build small scripts for you without letting them break anything or act on their own. A few clear roles and a set of rules keep the human in charge.
 
-1. **You are the boss (the human).** Nothing real happens until you say so, in your own words. Pushing code, merging, deploying and running a script on a real system all wait for you.
-2. **The Warchief is your foreman.** It is the chat session you talk to. It writes a short job card (a *brief*), hands it to one helper, reads what the helper says back, and tells you in one short message.
-3. **Three helpers, each with a small toolbox.**
-   - The **Gatherer** looks things up. It can read and search, but it cannot change anything.
-   - The **Builder** writes the script and its tests. It tests the script safely (a pretend run), but never runs it for real and never pushes.
-   - The **Inspector** checks the Builder's work from a fresh start, and proves each fix really matters by undoing it and watching a test fail.
-4. **The rulebook.** Every helper reads the same rules (`policies/`) and can load extra know-how on demand (`packs/`), for example how to write a safe Python script.
-5. **Guard rails that do not depend on anyone behaving.** A guard hook warns when a job card is missing its issue number or a model, and when the foreman waits instead of working. A secret scanner stops passwords from being committed. CI runs lint and tests on Linux and Windows before anything merges, and macOS reports on the side.
-6. **Everything has an issue.** Every piece of work gets a GitHub issue first, and every pull request points at it. The board shows what is open.
+1. **You approve anything real.** Pushing code, merging, deploying and running a script against a live system all wait for your own go-ahead.
+2. **The Warchief coordinates.** This is the chat session you talk to. It writes a short work brief, hands it to one agent, reads the report that comes back, and gives you a one-message summary.
+3. **Three agents, each with only the tools it needs.**
+   - The **Gatherer** researches. It can read and search, but it cannot change anything.
+   - The **Builder** writes the script and its tests. It tests with a safe dry run, and never runs the script for real or pushes.
+   - The **Inspector** reviews the Builder's work independently, and proves each fix matters by undoing it and confirming a test fails.
+4. **Shared rules and know-how.** Every agent follows the same policies (`policies/`) and can load extra domain guidance on demand (`packs/`), such as how to write a safe Python script.
+5. **Safeguards that do not rely on anyone behaving.** A guard hook warns when a brief is missing its issue number or a model, or when the Warchief waits on a long task instead of working. A secret scanner blocks credentials from being committed. CI runs lint and tests on Linux and Windows before anything merges, and runs macOS as an additional, non-blocking check.
+6. **Every change has an issue.** Work starts with a GitHub issue, every pull request links to it, and the project board shows what is open.
 
-The steps are called **G.O.B.L.I.N.**: Gather (find out), Observe (look at what is there now), Build, Launch (safe run first, real run only with your OK), Inspect, Notify (tell you).
+The workflow is called **G.O.B.L.I.N.**: Gather (find out what is needed), Observe (check the current state), Build, Launch (a safe run first, a real run only with your approval), Inspect, and Notify (report to you).
 
 ## How to change it
 
