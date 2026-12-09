@@ -688,5 +688,79 @@ class HardenInstalledScripts(HardenBase):
             self.assertIn(".goblin/bin/", text, rel)
 
 
+class HardenLiveScan(HardenBase):
+    """The installer's own files must pass the real scanner. Runs only when the pinned gitleaks is already cached
+    (or GOBLIN_LIVE_SCAN=1 allows the download), so an offline test run stays offline."""
+
+    def setUp(self):
+        super().setUp()
+        import secret_scan
+
+        cached = (secret_scan.cache_dir() / ("gitleaks.exe" if sys.platform == "win32" else "gitleaks")).is_file()
+        if not (cached or os.environ.get("GOBLIN_LIVE_SCAN") == "1"):
+            self.skipTest("pinned gitleaks is not cached; set GOBLIN_LIVE_SCAN=1 to download it")
+        self.git_exe = shutil.which("git")
+        if self.git_exe is None:
+            self.skipTest("git is not available")
+
+    def git(self, *args):
+        return subprocess.run(
+            [self.git_exe, "-C", str(self.target), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    def scan(self, *args):
+        return subprocess.run(
+            [sys.executable, "-I", str(self.target / ".goblin" / "bin" / "secret_scan.py"), *args],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=self.target,
+            check=False,
+        )
+
+    def test_the_installed_files_pass_the_scan_staged_and_in_history(self):
+        self.git("init", "-q")
+        self.installed("--harden")
+        self.git("add", "-A")
+        staged = self.scan("--staged")
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        self.assertEqual(self.git("commit", "-qm", "install").returncode, 0)
+        history = self.scan("--history", "--strict")
+        self.assertEqual(history.returncode, 0, history.stderr)
+
+    def test_a_real_looking_secret_is_still_caught_including_inside_the_record(self):
+        self.git("init", "-q")
+        self.installed("--harden")
+        record = self.target / ".goblin" / "install.json"
+        data = json.loads(record.read_text(encoding="utf-8"))
+        data["files"]["notes.txt"] = "ghp_" + "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"
+        record.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        (self.target / "leak.txt").write_text('token = "ghp_' + "Zx9wV8uT7sR6qP5oN4mL3kJ2iH1gF0eD9cB8" + '"\n')
+        self.git("add", "-A")
+        found = self.scan("--staged")
+        self.assertEqual(found.returncode, 1)
+        self.assertIn("leak.txt", found.stderr)
+        self.assertIn(".goblin/install.json", found.stderr)
+
+
+class HardenGitleaksNote(HardenBase):
+    def test_a_project_with_its_own_gitleaks_config_is_told_what_to_add(self):
+        (self.target / ".gitleaks.toml").write_text("# mine\n", encoding="utf-8")
+        code, out, err = self.run_install("--harden", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertIn(".gitleaks.toml", out)
+        self.assertIn("BUILTIN_CONFIG", out)
+        self.assertEqual((self.target / ".gitleaks.toml").read_text(encoding="utf-8"), "# mine\n")
+
+    def test_a_project_without_one_is_not_told(self):
+        code, out, _ = self.run_install("--harden", "--apply")
+        self.assertEqual(code, 0)
+        self.assertNotIn("BUILTIN_CONFIG", out)
+
+
 if __name__ == "__main__":
     unittest.main()

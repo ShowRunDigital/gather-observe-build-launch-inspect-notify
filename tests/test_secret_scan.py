@@ -1,8 +1,10 @@
 import io
 import json
+import re
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -115,6 +117,62 @@ class Argv(unittest.TestCase):
         argv = ss.build_argv(Path("gl"), "history", Path("r.json"), Path("c.toml"))
         self.assertNotIn("--staged", argv)
         self.assertEqual(argv[argv.index("--config") + 1], "c.toml")
+
+
+class BuiltinConfig(unittest.TestCase):
+    """The default rules read the installer's record (file name next to a sha256) as a key; one narrow exception."""
+
+    def parsed(self):
+        return tomllib.loads(ss.BUILTIN_CONFIG)
+
+    def test_it_extends_the_default_rules_instead_of_replacing_them(self):
+        self.assertIs(self.parsed()["extend"]["useDefault"], True)
+
+    def test_the_exception_needs_both_the_install_record_path_and_a_sha256_value(self):
+        (allow,) = self.parsed()["allowlists"]
+        self.assertEqual(allow["condition"], "AND")
+        (path_re,) = allow["paths"]
+        (value_re,) = allow["regexes"]
+        for yes in (".goblin/install.json", "sub/.goblin/install.json"):
+            self.assertRegex(yes, path_re)
+        for no in ("install.json", ".goblin/install.json.bak", ".goblin/bin/secret_scan.py", "x.goblin/install.json"):
+            self.assertNotRegex(no, path_re)
+        self.assertTrue(re.search(value_re, "0" * 64))
+        self.assertTrue(re.search(value_re, "a1" * 32))
+        self.assertFalse(re.search(value_re, "ghp_" + "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"))
+        self.assertFalse(re.search(value_re, "0" * 63))
+
+    def run_scan_capturing_config(self, project_config):
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            cfg = Path(argv[argv.index("--config") + 1])
+            seen["config"] = cfg
+            seen["text"] = cfg.read_text(encoding="utf-8")
+            return mock.Mock(returncode=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if project_config is not None:
+                (root / ".gitleaks.toml").write_text(project_config, encoding="utf-8")
+            with (
+                mock.patch.object(ss, "repo_root", return_value=root),
+                mock.patch.object(ss, "ensure_binary", return_value=Path("gl")),
+                mock.patch.object(ss.subprocess, "run", side_effect=fake_run),
+            ):
+                code = ss.scan("history", strict=True)
+        return code, seen
+
+    def test_without_a_project_config_the_built_in_one_is_passed(self):
+        code, seen = self.run_scan_capturing_config(None)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["text"], ss.BUILTIN_CONFIG)
+
+    def test_a_project_config_is_used_as_is(self):
+        code, seen = self.run_scan_capturing_config("# mine\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["text"], "# mine\n")
+        self.assertEqual(seen["config"].name, ".gitleaks.toml")
 
 
 class Offline(unittest.TestCase):
