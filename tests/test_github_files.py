@@ -69,15 +69,14 @@ def unpinned_uses(text):
     return bad
 
 
-WANTED_OS = {"ubuntu-latest", "windows-latest", "macos-15"}
+WANTED_OS = {"ubuntu-latest", "windows-latest"}
 WANTED_PYTHON = {"3.11", "3.13"}
-WANTED_EXCLUDES = [("macos-15", "3.11")]
+WANTED_EXCLUDES = []
 WANTED_EFFECTIVE = {
     ("ubuntu-latest", "3.11"),
     ("ubuntu-latest", "3.13"),
     ("windows-latest", "3.11"),
     ("windows-latest", "3.13"),
-    ("macos-15", "3.13"),
 }
 
 
@@ -211,12 +210,13 @@ class TestWorkflowFiles(unittest.TestCase):
         self.assertIn("LINKS: ${{ needs.pr-links.result }}", block)
         self.assertIn('[ "$TEST" = success ]', script_of(block))
 
-    def test_matrix_runs_macos_on_one_python_and_the_rest_on_both(self):
+    def test_required_matrix_is_linux_and_windows_on_both_pythons(self):
         text = self.ci()
         block = job_block(text, "test")
         self.assertEqual(set(_flow_list(block, "os")), WANTED_OS)
         self.assertEqual(set(_flow_list(block, "python")), WANTED_PYTHON)
         self.assertEqual(matrix_problems(text), [])
+        self.assertNotIn("macos", block)
 
     def test_test_job_has_a_timeout(self):
         block = job_block(self.ci(), "test")
@@ -226,21 +226,35 @@ class TestWorkflowFiles(unittest.TestCase):
         self.assertIsNone(re.search(r"timeout-minutes", job_block("jobs:\n  test:\n    runs-on: x\n", "test")))
 
     def test_the_matrix_check_bites(self):
-        good = self.ci()
-        self.assertEqual(matrix_problems(good), [])
+        self.assertEqual(matrix_problems(self.ci()), [])
         base = "jobs:\n  test:\n    strategy:\n      matrix:\n"
-        lists = '        os: [ubuntu-latest, windows-latest, macos-15]\n        python: ["3.11", "3.13"]\n'
-        entry = '          - os: {}\n            python: "{}"\n'
-        one = base + lists + "        exclude:\n" + entry.format("macos-15", "3.11")
-        self.assertEqual(matrix_problems(one), [])
-        both = one + entry.format("macos-15", "3.13")
-        self.assertTrue(matrix_problems(both))
-        for os_name in ("ubuntu-latest", "windows-latest"):
-            self.assertTrue(matrix_problems(one + entry.format(os_name, "3.11")), os_name)
-        no_macos = one.replace(", macos-15]", "]")
-        self.assertTrue(matrix_problems(no_macos))
-        self.assertTrue(matrix_problems(base + lists))
-        self.assertTrue(matrix_problems(one.replace('"3.11"\n', '"3.13"\n')))
+        lists = '        os: [ubuntu-latest, windows-latest]\n        python: ["3.11", "3.13"]\n'
+        self.assertEqual(matrix_problems(base + lists), [])
+        self.assertTrue(matrix_problems(base + lists.replace("windows-latest]", "windows-latest, macos-15]")))
+        self.assertTrue(matrix_problems(base + lists.replace("ubuntu-latest, ", "")))
+        self.assertTrue(matrix_problems(base + lists.replace('"3.11", ', "")))
+        exclude = '        exclude:\n          - os: windows-latest\n            python: "3.11"\n'
+        self.assertTrue(matrix_problems(base + lists + exclude))
+
+    def test_macos_runs_in_its_own_job_that_ci_green_does_not_wait_for(self):
+        text = self.ci()
+        block = job_block(text, "test-macos")
+        self.assertIn("runs-on: macos-15", block)
+        self.assertIn('python-version: "3.13"', block)
+        self.assertNotIn("matrix", block)
+        gate = job_block(text, "ci-green")
+        self.assertNotIn("test-macos", gate)
+        self.assertNotIn("macos", gate)
+
+    def test_the_macos_steps_match_the_required_job(self):
+        text = self.ci()
+
+        def steps(name):
+            return job_block(text, name).split("    steps:\n", 1)[1]
+
+        norm = steps("test").replace("${{ matrix.python }}", '"3.13"')
+        self.assertEqual(steps("test-macos"), norm)
+        self.assertNotEqual(steps("test-macos"), norm.replace("ruff check .", "true"))
 
     def test_pr_links_job_runs_the_link_check(self):
         block = job_block(self.ci(), "pr-links")

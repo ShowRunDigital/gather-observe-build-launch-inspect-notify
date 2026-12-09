@@ -4,7 +4,7 @@ The rule is **no hidden work**: every task has an issue and a board card before 
 
 - `ISSUE_TEMPLATE/task.yml` and `bug.yml`: issue forms. Blank issues are off.
 - `pull_request_template.md`: starts the description with `Refs #`.
-- `workflows/ci.yml`: lint, adapter drift check and tests on Linux, Windows and macOS, a check that the pull request links an issue, and one gate job named **CI green**.
+- `workflows/ci.yml`: lint, adapter drift check and tests on Linux and Windows (required), the same on macOS in a separate job that reports but is not required because macOS runners are scarce, a check that the pull request links an issue, and one gate job named **CI green**.
 - `workflows/project-board.yml`: adds each new issue and pull request to the board. It does nothing until you finish the setup below.
 
 ## One-time setup
