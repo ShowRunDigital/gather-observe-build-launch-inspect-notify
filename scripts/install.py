@@ -23,7 +23,11 @@ Rules:
   * Symlinked destinations, a target inside this repository, the filesystem root and your home directory are refused.
   * Refuses to install from a checkout whose generated files are out of date (run scripts/generate.py).
   * Writes are atomic (temp file, then rename), and an existing file is re-read just before it is replaced.
-  * The guard hook is not installed: it needs this repository's scripts/ and models.json.
+  * With --harden it also installs, under the same rules: the guard hook (warn mode unless --guard-mode block) and
+    the secret scan under .goblin/bin/, a secret-scan pre-commit hook, the "Goblin gate" workflow, issue and PR
+    templates, a marked secret-patterns block in .gitignore, and Claude Code deny rules merged into
+    .claude/settings.json (kept as found; only missing rules and the GOBLIN hook entry are added, never removed).
+    Branch protection is not applied; the tool prints what is left for you to do.
 
 Exit codes: 0 done (or preview, or current), 1 error, 2 usage, 3 refused or not current.
 Standard library only, Python 3.11+. Runs on macOS, Linux and Windows.
@@ -39,20 +43,86 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import generate  # noqa: E402
+import install_hooks  # noqa: E402
 
 MANIFEST = ".goblin/install.json"
-BLOCK_END = "<!-- goblin-warchief:end -->"
-BLOCK_RE = re.compile(
-    r"^<!-- goblin-warchief:begin release (?P<release>\S+) sha256:(?P<sha>[0-9a-f]{64}) -->\n"
-    r"(?P<body>.*?)\n<!-- goblin-warchief:end -->$",
-    re.M | re.S,
-)
+
+
+@dataclass(frozen=True)
+class BlockKind:
+    """A marked block this tool owns inside a file the project also edits (CLAUDE.md, .gitignore)."""
+
+    name: str  # the marker word, e.g. goblin-warchief
+    label: str  # what messages call it
+    opener: str  # comment opener: "<!--" or "#"
+    closer: str  # comment closer: " -->" or ""
+
+    def begin(self, release: str, digest: str) -> str:
+        return f"{self.opener} {self.name}:begin release {release} sha256:{digest}{self.closer}"
+
+    @property
+    def end(self) -> str:
+        return f"{self.opener} {self.name}:end{self.closer}"
+
+    @property
+    def regex(self) -> re.Pattern[str]:
+        return re.compile(
+            rf"^{re.escape(self.opener)} {re.escape(self.name)}:begin release (?P<release>\S+) "
+            rf"sha256:(?P<sha>[0-9a-f]{{64}}){re.escape(self.closer)}\n(?P<body>.*?)\n{re.escape(self.end)}$",
+            re.M | re.S,
+        )
+
+
+WARCHIEF = BlockKind("goblin-warchief", "Warchief", "<!--", " -->")
+GITIGNORE = BlockKind("goblin-gitignore", "secret-patterns", "#", "")
+BLOCK_END = WARCHIEF.end
+BLOCK_RE = WARCHIEF.regex
+
+# --harden: files copied into the target (target path -> source path in this repository), the one that must be
+# executable, the guard script's place, and the Claude Code permission rules merged into .claude/settings.json.
+GUARD_SCRIPT = ".goblin/bin/goblin_guard.py"
+SETTINGS = ".claude/settings.json"
+HARDEN_COPIES = {
+    GUARD_SCRIPT: "scripts/goblin_guard.py",
+    ".goblin/bin/secret_scan.py": "scripts/secret_scan.py",
+    ".goblin/bin/check_pr_links.py": "scripts/check_pr_links.py",
+    ".goblin/models.json": "models.json",
+    ".githooks/pre-commit": "templates/harden/pre-commit",
+    ".github/workflows/goblin-gate.yml": "templates/harden/goblin-gate.yml",
+    ".github/pull_request_template.md": ".github/pull_request_template.md",
+    ".github/ISSUE_TEMPLATE/task.yml": ".github/ISSUE_TEMPLATE/task.yml",
+    ".github/ISSUE_TEMPLATE/bug.yml": ".github/ISSUE_TEMPLATE/bug.yml",
+    ".github/ISSUE_TEMPLATE/config.yml": ".github/ISSUE_TEMPLATE/config.yml",
+}
+EXECUTABLE = {".githooks/pre-commit"}
+# Claude Code permission rules. A deny rule wins over an allow rule. These are prefix patterns a determined or
+# prompt-injected model can sidestep (a different spelling of the same command), so they are a speed bump; the wall
+# is branch protection on the remote and a token with no more scope than the task needs.
+DENY_RULES = [
+    "Read(./.env)",
+    "Read(./.env.*)",
+    "Read(./**/*.pem)",
+    "Read(./**/*.key)",
+    "Read(./**/id_rsa*)",
+    "Read(./**/id_ed25519*)",
+    "Read(~/.ssh/**)",
+    "Read(~/.aws/**)",
+    "Bash(git push --force:*)",
+    "Bash(git push -f:*)",
+    "Bash(git push --force-with-lease:*)",
+    "Bash(gh pr merge:*)",
+    "Bash(gh repo delete:*)",
+    "Bash(gh secret:*)",
+    "Bash(gh auth token:*)",
+    "Bash(rm -rf:*)",
+]
 MAX_BYTES = 1024 * 1024
 LEAD_FILE = {"claude": "CLAUDE.md", "codex": "AGENTS.md"}
 PREFIXES = {"claude": (".claude/",), "codex": (".codex/", ".agents/")}
@@ -68,13 +138,14 @@ def sha(data: bytes | str) -> str:
 
 @dataclass
 class Item:
-    kind: str  # "file" or "block"
+    kind: str  # "file", "block" or "json" (a settings file merged, not owned)
     rel: str
-    state: str  # create, append, current, stale, collision, unsafe
+    state: str  # create, append, merge, current, stale, collision, unsafe
     reason: str
     new: str  # new content (the whole file, or the whole file after the block change)
     digest: str  # sha256 recorded in the manifest (file bytes, or block body)
     old: bytes | None = None  # bytes read at planning time, for the re-read check
+    exec: bool = False  # the file must be executable (a git hook)
 
 
 # ---------------------------------------------------------------- the target
@@ -155,7 +226,13 @@ def warchief_body(root: Path) -> str:
     return text.strip()
 
 
-def plan_file(target: Path, rel: str, text: str, manifest: dict) -> Item:
+def plan_file(target: Path, rel: str, text: str, manifest: dict, executable: bool = False) -> Item:
+    item = _plan_file(target, rel, text, manifest)
+    item.exec = executable
+    return item
+
+
+def _plan_file(target: Path, rel: str, text: str, manifest: dict) -> Item:
     new = text.encode("utf-8")
     problem = path_problem(target, rel)
     if problem:
@@ -179,9 +256,9 @@ def plan_file(target: Path, rel: str, text: str, manifest: dict) -> Item:
     )
 
 
-def plan_block(target: Path, rel: str, body: str, release: str, manifest: dict) -> Item:
+def plan_block(target: Path, rel: str, body: str, release: str, manifest: dict, kind: BlockKind = WARCHIEF) -> Item:
     digest = sha(body)
-    block = f"<!-- goblin-warchief:begin release {release} sha256:{digest} -->\n{body}\n{BLOCK_END}\n"
+    block = f"{kind.begin(release, digest)}\n{body}\n{kind.end}\n"
     problem = path_problem(target, rel)
     if problem:
         return Item("block", rel, "unsafe", problem, "", digest)
@@ -190,7 +267,7 @@ def plan_block(target: Path, rel: str, body: str, release: str, manifest: dict) 
         blocked = writable_problem(target, rel)
         if blocked:
             return Item("block", rel, "unsafe", blocked, "", digest)
-        return Item("block", rel, "create", "new file with the Warchief block", block, digest)
+        return Item("block", rel, "create", f"new file with the {kind.label} block", block, digest)
     raw = dest.read_bytes()
     if len(raw) > MAX_BYTES:
         return Item("block", rel, "unsafe", "file is over 1 MiB", "", digest, raw)
@@ -202,8 +279,8 @@ def plan_block(target: Path, rel: str, body: str, release: str, manifest: dict) 
     if crlf and re.search(r"(?<!\r)\n", text):
         return Item("block", rel, "unsafe", "file mixes line endings", "", digest, raw)
     lf = text.replace("\r\n", "\n")
-    marks = lf.count("goblin-warchief:")
-    found = list(BLOCK_RE.finditer(lf))
+    marks = lf.count(f"{kind.name}:")
+    found = list(kind.regex.finditer(lf))
     if marks == 0:
         if not lf or lf.endswith("\n\n"):
             sep = ""
@@ -215,9 +292,11 @@ def plan_block(target: Path, rel: str, body: str, release: str, manifest: dict) 
         blocked = writable_problem(target, rel)
         if blocked:
             return Item("block", rel, "unsafe", blocked, "", digest, raw)
-        return Item("block", rel, "append", "append the Warchief block", _eol(out, crlf), digest, raw)
+        return Item("block", rel, "append", f"append the {kind.label} block", _eol(out, crlf), digest, raw)
     if marks != 2 or len(found) != 1:
-        return Item("block", rel, "unsafe", "Warchief markers are duplicated, missing or malformed", "", digest, raw)
+        return Item(
+            "block", rel, "unsafe", f"{kind.label} markers are duplicated, missing or malformed", "", digest, raw
+        )
     m = found[0]
     if sha(m.group("body")) != m.group("sha"):
         return Item("block", rel, "collision", "the block was edited (its hash no longer matches)", "", digest, raw)
@@ -236,7 +315,73 @@ def _eol(text: str, crlf: bool) -> str:
     return text.replace("\n", "\r\n") if crlf else text
 
 
-def build_plan(root: Path, target: Path, adapters: list[str], warchief: bool) -> tuple[list[Item], dict]:
+def harden_text(root: Path, rel: str) -> str:
+    return (root / rel).read_bytes().decode("utf-8").replace("\r\n", "\n")
+
+
+def current_guard_mode(settings: dict) -> str:
+    return "block" if "mode block" in install_hooks.status(settings) else "warn"
+
+
+def plan_settings(target: Path, guard_mode: str | None) -> Item:
+    """Merge the guard hook and the permission deny rules into .claude/settings.json. Only the GOBLIN hook entry and
+    the missing deny rules are added; everything else is kept as found, and nothing is ever removed."""
+    problem = path_problem(target, SETTINGS)
+    if problem:
+        return Item("json", SETTINGS, "unsafe", problem, "", "")
+    dest = target / SETTINGS
+    raw, data = None, {}
+    if dest.exists():
+        raw = dest.read_bytes()
+        if len(raw) > MAX_BYTES:
+            return Item("json", SETTINGS, "unsafe", "file is over 1 MiB", "", "", raw)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return Item("json", SETTINGS, "unsafe", "not valid JSON; fix it by hand", "", "", raw)
+        if not isinstance(data, dict):
+            return Item("json", SETTINGS, "unsafe", "must hold a JSON object", "", "", raw)
+    mode = guard_mode or current_guard_mode(data)
+    try:
+        new = install_hooks.apply_change(data, mode, script=GUARD_SCRIPT)
+        perms = new.setdefault("permissions", {})
+        deny = perms.setdefault("deny", []) if isinstance(perms, dict) else None
+        if not isinstance(deny, list):
+            raise install_hooks.InstallError("'permissions' or 'permissions.deny' has the wrong shape")
+    except install_hooks.InstallError as exc:
+        return Item("json", SETTINGS, "unsafe", str(exc), "", "", raw)
+    deny.extend(rule for rule in DENY_RULES if rule not in deny)
+    text = json.dumps(new, indent=2, ensure_ascii=False) + "\n"
+    if raw is not None and new == data:
+        return Item("json", SETTINGS, "current", f"guard hook (mode {mode}) and deny rules present", text, "", raw)
+    blocked = None if raw is not None else writable_problem(target, SETTINGS)
+    if blocked:
+        return Item("json", SETTINGS, "unsafe", blocked, "", "")
+    if raw is None:
+        return Item("json", SETTINGS, "create", f"new settings: guard hook (mode {mode}) and deny rules", text, "")
+    return Item("json", SETTINGS, "merge", f"add the guard hook (mode {mode}) and missing deny rules", text, "", raw)
+
+
+def plan_harden(root: Path, target: Path, adapters: list[str], manifest: dict, guard_mode: str | None) -> list[Item]:
+    items = [
+        plan_file(target, rel, harden_text(root, src), manifest, executable=rel in EXECUTABLE)
+        for rel, src in HARDEN_COPIES.items()
+    ]
+    body = harden_text(root, "templates/harden/gitignore").strip()
+    items.append(plan_block(target, ".gitignore", body, generate.version(root), manifest, kind=GITIGNORE))
+    if "claude" in adapters:  # the hook and deny rules are Claude Code settings; Codex has no equivalent here
+        items.append(plan_settings(target, guard_mode))
+    return items
+
+
+def build_plan(
+    root: Path,
+    target: Path,
+    adapters: list[str],
+    warchief: bool,
+    harden: bool = False,
+    guard_mode: str | None = None,
+) -> tuple[list[Item], dict]:
     problems = generate.drift(root)
     if problems:
         raise Refused("generated files are out of date; run scripts/generate.py first: " + "; ".join(problems[:3]))
@@ -252,19 +397,23 @@ def build_plan(root: Path, target: Path, adapters: list[str], warchief: bool) ->
         release = generate.version(root)
         for adapter in adapters:
             items.append(plan_block(target, LEAD_FILE[adapter], body, release, manifest))
+    if harden:
+        items.extend(plan_harden(root, target, adapters, manifest, guard_mode))
     return items, manifest
 
 
 # ---------------------------------------------------------------- writing
 
 
-def atomic_write(dest: Path, data: bytes) -> None:
+def atomic_write(dest: Path, data: bytes, executable: bool = False) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.goblin-{os.getpid()}.tmp")
     try:
         tmp.write_bytes(data)
         if dest.exists():
             tmp.chmod(dest.stat().st_mode & 0o777)
+        elif executable:
+            tmp.chmod(0o755)
         os.replace(tmp, dest)
     finally:
         if tmp.exists():
@@ -298,13 +447,18 @@ def apply_plan(target: Path, items: list[Item], manifest: dict, update: bool) ->
         if item.state == "create" and dest.exists():
             raise Refused(f"{item.rel} appeared while installing; re-run")
     for item in items:
-        if item.state == "current":
+        if item.state == "current" and item.kind != "json":
             (files if item.kind == "file" else blocks)[item.rel] = item.digest
     changed = 0
     try:
         for item in work:
-            atomic_write(target / item.rel, item.new.encode("utf-8"))
-            (files if item.kind == "file" else blocks)[item.rel] = item.digest
+            dest = target / item.rel
+            if item.kind == "json" and item.old is not None:
+                backup = dest.with_name(f"{dest.name}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+                atomic_write(backup, item.old)
+            atomic_write(dest, item.new.encode("utf-8"), item.exec)
+            if item.kind != "json":
+                (files if item.kind == "file" else blocks)[item.rel] = item.digest
             changed += 1
     except OSError as exc:
         with contextlib.suppress(OSError):  # best effort: the failure being reported is the one that matters
@@ -320,6 +474,14 @@ def apply_plan(target: Path, items: list[Item], manifest: dict, update: bool) ->
 # ---------------------------------------------------------------- cli
 
 
+NEXT_STEPS = """
+Still yours to do (this tool changes none of it):
+  1. git config core.hooksPath .githooks      turn on the secret-scan pre-commit hook in each clone
+  2. Commit .goblin/, .claude/, .github/ and .githooks/ and push them in a pull request.
+  3. Protect main on GitHub: require the "Goblin gate" check, up to date before merging, no force pushes or deletions.
+  4. Give the Claude Code session a token with the least scope the task needs, or none."""
+
+
 def report(items: list[Item]) -> None:
     for item in items:
         print(f"  {item.state:9} {item.rel}  sha256:{item.digest[:12]}  ({item.reason})")
@@ -333,6 +495,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--update", action="store_true", help="replace files this tool installed earlier and you did not edit"
     )
+    ap.add_argument(
+        "--harden",
+        action="store_true",
+        help="also install the guard hook, secret scan, gate workflow, templates and permission deny rules",
+    )
+    ap.add_argument(
+        "--guard-mode",
+        choices=("warn", "block"),
+        help="guard hook mode with --harden (default: keep the installed mode, else warn)",
+    )
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="write the changes (default is a preview)")
     mode.add_argument("--status", action="store_true", help="read-only: report whether the install is current")
@@ -340,7 +512,9 @@ def main(argv: list[str] | None = None) -> int:
     adapters = ["claude", "codex"] if args.adapter == "both" else [args.adapter]
     try:
         target = check_target(args.target)
-        items, manifest = build_plan(ROOT, target, adapters, not args.no_warchief)
+        if args.guard_mode and not args.harden:
+            raise Refused("--guard-mode needs --harden")
+        items, manifest = build_plan(ROOT, target, adapters, not args.no_warchief, args.harden, args.guard_mode)
         print(f"target: {target}   release: {generate.version(ROOT)}   adapters: {', '.join(adapters)}")
         report(items)
         bad = [i for i in items if i.state in ("collision", "unsafe")]
@@ -359,6 +533,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         changed = apply_plan(target, items, manifest, args.update)
         print(f"done: {changed} file(s) written." if changed else "nothing to do: already current.")
+        if args.harden:
+            print(NEXT_STEPS)
         return 0
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)

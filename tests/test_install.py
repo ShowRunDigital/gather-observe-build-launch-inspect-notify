@@ -3,6 +3,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -399,6 +400,292 @@ class Atomic(InstallBase):
         self.assertIn("error", err)
         leftovers = [p for p in self.target.rglob("*") if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
+
+
+class HardenBase(InstallBase):
+    def settings(self):
+        return json.loads((self.target / ".claude" / "settings.json").read_text(encoding="utf-8"))
+
+    def guard_entries(self, settings=None):
+        settings = settings or self.settings()
+        return [
+            e
+            for e in settings.get("hooks", {}).get("PreToolUse", [])
+            if any("goblin_guard.py" in h.get("command", "") for h in e.get("hooks", []))
+        ]
+
+    def write_settings(self, data):
+        path = self.target / ".claude" / "settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+class Harden(HardenBase):
+    def test_preview_writes_nothing_and_names_every_hardening_item(self):
+        code, out, _ = self.run_install("--harden")
+        self.assertEqual(code, 0)
+        self.assertEqual(tree(self.target), {})
+        for rel in list(inst.HARDEN_COPIES) + [".gitignore", ".claude/settings.json"]:
+            self.assertIn(rel, out)
+
+    def test_without_the_flag_none_of_it_is_installed(self):
+        self.installed()
+        self.assertFalse((self.target / ".goblin" / "bin").exists())
+        self.assertFalse((self.target / ".githooks").exists())
+        self.assertFalse((self.target / ".gitignore").exists())
+        self.assertFalse((self.target / ".claude" / "settings.json").exists())
+
+    def test_apply_copies_each_file_byte_for_byte_from_its_source(self):
+        self.installed("--harden")
+        for rel, src in inst.HARDEN_COPIES.items():
+            want = (REPO / src).read_bytes().decode("utf-8").replace("\r\n", "\n").encode("utf-8")
+            self.assertEqual((self.target / rel).read_bytes(), want, rel)
+
+    @unittest.skipIf(sys.platform == "win32", "no execute bit on Windows")
+    def test_the_pre_commit_hook_is_executable_and_the_scripts_are_not_forced_to_be(self):
+        self.installed("--harden")
+        self.assertTrue((self.target / ".githooks" / "pre-commit").stat().st_mode & 0o111)
+        self.assertFalse((self.target / ".goblin" / "bin" / "secret_scan.py").stat().st_mode & 0o111)
+
+    def test_settings_hold_the_guard_hook_in_warn_mode_and_every_deny_rule(self):
+        self.installed("--harden")
+        settings = self.settings()
+        entries = self.guard_entries(settings)
+        self.assertEqual(len(entries), 1)
+        command = entries[0]["hooks"][0]["command"]
+        self.assertIn('"$CLAUDE_PROJECT_DIR/.goblin/bin/goblin_guard.py" --mode warn', command)
+        self.assertEqual(settings["permissions"]["deny"], inst.DENY_RULES)
+
+    def test_deny_rules_are_well_formed_and_name_no_real_path(self):
+        self.assertEqual(len(inst.DENY_RULES), len(set(inst.DENY_RULES)))
+        for rule in inst.DENY_RULES:
+            self.assertRegex(rule, r"^(Read|Bash)\(.+\)$", rule)
+            self.assertNotRegex(rule, r"/(Users|home)/|[A-Za-z]:\\", rule)
+        for must in ("Bash(git push --force:*)", "Bash(gh pr merge:*)", "Read(./.env)"):
+            self.assertIn(must, inst.DENY_RULES)
+
+    def test_the_manifest_records_files_and_the_gitignore_block_but_not_settings(self):
+        self.installed("--harden")
+        record = self.manifest()
+        for rel in inst.HARDEN_COPIES:
+            self.assertIn(rel, record["files"])
+        self.assertIn(".gitignore", record["blocks"])
+        self.assertNotIn(".claude/settings.json", record["files"])
+        self.assertNotIn(".claude/settings.json", record["blocks"])
+
+    def test_a_second_apply_changes_nothing_and_status_is_current(self):
+        self.installed("--harden")
+        before = tree(self.target)
+        code, out, _ = self.run_install("--harden", "--apply")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to do", out)
+        self.assertEqual(tree(self.target), before)
+        self.assertEqual(self.run_install("--harden", "--status")[0], 0)
+
+    def test_status_with_the_flag_is_not_current_for_a_plain_install(self):
+        self.installed()
+        self.assertEqual(self.run_install("--status")[0], 0)
+        self.assertEqual(self.run_install("--harden", "--status")[0], 3)
+
+    def test_the_gitignore_block_keeps_what_was_there_and_is_not_duplicated(self):
+        (self.target / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+        self.installed("--harden")
+        self.installed("--harden")
+        text = (self.target / ".gitignore").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("node_modules/\n"))
+        self.assertEqual(text.count("goblin-gitignore:begin"), 1)
+        for pattern in (".env", "*.pem", "id_rsa*", ".goblin-state/", ".claude/settings.json.bak-*"):
+            self.assertIn(pattern, text.split("\n"))
+
+    def test_a_crlf_gitignore_stays_crlf(self):
+        (self.target / ".gitignore").write_bytes(b"node_modules/\r\n")
+        self.installed("--harden")
+        raw = (self.target / ".gitignore").read_bytes()
+        self.assertNotRegex(raw, rb"(?<!\r)\n")
+        self.assertIn(b"goblin-gitignore:begin", raw)
+
+    def test_an_edited_gitignore_block_is_not_replaced(self):
+        self.installed("--harden")
+        path = self.target / ".gitignore"
+        path.write_text(path.read_text(encoding="utf-8").replace("*.pem\n", ""), encoding="utf-8")
+        before = tree(self.target)
+        code, _, err = self.run_install("--harden", "--update", "--apply")
+        self.assertEqual(code, 3)
+        self.assertIn("nothing was written", err)
+        self.assertEqual(tree(self.target), before)
+
+    def test_a_different_existing_hook_is_a_collision_and_nothing_is_written(self):
+        hook = self.target / ".githooks" / "pre-commit"
+        hook.parent.mkdir()
+        hook.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        before = tree(self.target)
+        code, _, err = self.run_install("--harden", "--apply")
+        self.assertEqual(code, 3)
+        self.assertIn("nothing was written", err)
+        self.assertEqual(tree(self.target), before)
+
+    def test_codex_only_skips_the_claude_settings_but_installs_the_rest(self):
+        self.installed("--harden", "--adapter", "codex")
+        self.assertFalse((self.target / ".claude").exists())
+        self.assertTrue((self.target / ".goblin" / "bin" / "secret_scan.py").is_file())
+        self.assertTrue((self.target / ".github" / "workflows" / "goblin-gate.yml").is_file())
+
+    def test_the_guard_mode_flag_needs_the_hardening_flag(self):
+        code, _, err = self.run_install("--guard-mode", "block")
+        self.assertEqual(code, 3)
+        self.assertIn("--harden", err)
+        self.assertEqual(tree(self.target), {})
+
+    def test_block_mode_is_kept_on_a_later_run_and_can_be_changed_back(self):
+        self.installed("--harden", "--guard-mode", "block")
+        self.assertIn("--mode block", self.guard_entries()[0]["hooks"][0]["command"])
+        self.installed("--harden")
+        self.assertIn("--mode block", self.guard_entries()[0]["hooks"][0]["command"])
+        self.installed("--harden", "--guard-mode", "warn")
+        self.assertIn("--mode warn", self.guard_entries()[0]["hooks"][0]["command"])
+        self.assertEqual(len(self.guard_entries()), 1)
+
+
+class HardenSettings(HardenBase):
+    def test_existing_settings_are_kept_and_a_backup_is_written(self):
+        other = {"matcher": "Edit", "hooks": [{"type": "command", "command": "echo mine"}]}
+        self.write_settings(
+            {
+                "model": "x",
+                "permissions": {"allow": ["Bash(ls:*)"], "deny": ["Read(./secret.txt)", "Bash(rm -rf:*)"]},
+                "hooks": {"PreToolUse": [other]},
+            }
+        )
+        original = (self.target / ".claude" / "settings.json").read_bytes()
+        self.installed("--harden")
+        settings = self.settings()
+        self.assertEqual(settings["model"], "x")
+        self.assertEqual(settings["permissions"]["allow"], ["Bash(ls:*)"])
+        deny = settings["permissions"]["deny"]
+        self.assertEqual(deny[:2], ["Read(./secret.txt)", "Bash(rm -rf:*)"])
+        self.assertEqual(deny.count("Bash(rm -rf:*)"), 1)
+        for rule in inst.DENY_RULES:
+            self.assertIn(rule, deny)
+        self.assertIn(other, settings["hooks"]["PreToolUse"])
+        self.assertEqual(len(self.guard_entries(settings)), 1)
+        backups = list((self.target / ".claude").glob("settings.json.bak-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), original)
+
+    def test_no_backup_for_a_new_settings_file(self):
+        self.installed("--harden")
+        self.assertEqual(list((self.target / ".claude").glob("settings.json.bak-*")), [])
+
+    def test_an_old_guard_entry_is_moved_to_the_installed_script_not_duplicated(self):
+        old = {
+            "matcher": "Agent|Task|Bash",
+            "hooks": [
+                {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/scripts/goblin_guard.py" --mode warn'}
+            ],
+        }
+        self.write_settings({"hooks": {"PreToolUse": [old]}})
+        self.installed("--harden")
+        entries = self.guard_entries()
+        self.assertEqual(len(entries), 1)
+        self.assertNotIn("scripts/goblin_guard.py", entries[0]["hooks"][0]["command"])
+
+    def test_settings_that_are_not_valid_json_are_refused_untouched(self):
+        path = self.target / ".claude" / "settings.json"
+        path.parent.mkdir()
+        path.write_text("{ not json", encoding="utf-8")
+        before = tree(self.target)
+        code, _, err = self.run_install("--harden", "--apply")
+        self.assertEqual(code, 3)
+        self.assertIn("valid JSON", err + "".join(self.run_install("--harden")[1]))
+        self.assertEqual(tree(self.target), before)
+
+    def test_settings_with_the_wrong_shape_are_refused_untouched(self):
+        for bad in ([], {"permissions": []}, {"permissions": {"deny": "x"}}, {"hooks": []}):
+            with self.subTest(bad=bad):
+                path = self.target / ".claude" / "settings.json"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps(bad), encoding="utf-8")
+                before = tree(self.target)
+                code, _, _ = self.run_install("--harden", "--apply")
+                self.assertEqual(code, 3)
+                self.assertEqual(tree(self.target), before)
+
+    def test_a_symlinked_settings_file_is_refused(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("no symlinks")
+        real = self.target / "real.json"
+        real.write_text("{}", encoding="utf-8")
+        (self.target / ".claude").mkdir()
+        try:
+            (self.target / ".claude" / "settings.json").symlink_to(real)
+        except OSError:
+            self.skipTest("cannot create symlinks here")
+        before = tree(self.target)
+        code, _, _ = self.run_install("--harden", "--apply")
+        self.assertEqual(code, 3)
+        self.assertEqual(tree(self.target), before)
+        self.assertEqual(real.read_text(encoding="utf-8"), "{}")
+
+
+class HardenInstalledScripts(HardenBase):
+    """The copies must work from where they were put, with nothing else from this repository."""
+
+    def run_script(self, rel, *args, stdin=None):
+        return subprocess.run(
+            [sys.executable, "-I", str(self.target / rel), *args],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=self.target,
+            check=False,
+        )
+
+    def test_the_installed_guard_finds_its_models_file_and_warns(self):
+        self.installed("--harden")
+        event = {
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "builder", "model": "opus", "prompt": "do it"},
+            "cwd": str(self.target),
+        }
+        result = self.run_script(".goblin/bin/goblin_guard.py", "--mode", "warn", stdin=json.dumps(event))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("unapproved-model", result.stdout)
+        self.assertIn("no-issue", result.stdout)
+        self.assertTrue((self.target / ".goblin-state" / "guard-log.jsonl").is_file())
+
+    def test_the_installed_guard_in_block_mode_denies_a_bad_dispatch(self):
+        self.installed("--harden")
+        event = {
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": "builder", "model": "opus", "prompt": "do it"},
+            "cwd": str(self.target),
+        }
+        result = self.run_script(".goblin/bin/goblin_guard.py", "--mode", "block", stdin=json.dumps(event))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("deny", result.stdout)
+
+    def test_the_installed_secret_scan_dry_run_works_from_the_copy(self):
+        self.installed("--harden")
+        result = self.run_script(".goblin/bin/secret_scan.py", "--dry-run", "--history")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("sha256=", result.stdout)
+
+    def test_the_installed_pr_link_check_passes_a_linked_body_and_rejects_an_unlinked_one(self):
+        self.installed("--harden")
+        event = self.target / "event.json"
+        for body, code in (("Closes #3", 0), ("no link", 1)):
+            event.write_text(json.dumps({"pull_request": {"body": body, "user": {"type": "User"}}}), encoding="utf-8")
+            result = self.run_script(".goblin/bin/check_pr_links.py", "--event", str(event))
+            self.assertEqual(result.returncode, code, (body, result.stderr))
+        self.assertIn("no linked issue", result.stderr)
+
+    def test_the_hook_scripts_reference_only_installed_paths(self):
+        self.installed("--harden")
+        for rel in (".githooks/pre-commit", ".github/workflows/goblin-gate.yml"):
+            text = (self.target / rel).read_text(encoding="utf-8")
+            self.assertNotIn("scripts/", text.replace(".goblin/bin/", ""), rel)
+            self.assertIn(".goblin/bin/", text, rel)
 
 
 if __name__ == "__main__":

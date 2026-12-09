@@ -22,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MARKER = "goblin_guard.py"
+DEFAULT_SCRIPT = f"scripts/{MARKER}"
 MATCHER = "Agent|Task|Bash"
 
 
@@ -29,11 +30,11 @@ class InstallError(RuntimeError):
     pass
 
 
-def guard_command(mode):
+def guard_command(mode, script=DEFAULT_SCRIPT):
     """One command that works in a POSIX shell and Git Bash: try python3, fall back to python. The guard always exits
     0 (it fails open), so the fallback runs only when python3 itself is missing."""
-    script = f'"$CLAUDE_PROJECT_DIR/scripts/{MARKER}" --mode {mode}'
-    return f"python3 {script} || python {script}"
+    path = f'"$CLAUDE_PROJECT_DIR/{script}" --mode {mode}'
+    return f"python3 {path} || python {path}"
 
 
 def load(path):
@@ -53,7 +54,7 @@ def _is_ours(entry):
     return isinstance(hooks, list) and any(isinstance(h, dict) and MARKER in str(h.get("command", "")) for h in hooks)
 
 
-def apply_change(settings, mode, uninstall=False):
+def apply_change(settings, mode, uninstall=False, script=DEFAULT_SCRIPT):
     """Return a new settings dict with the GOBLIN entry installed, updated in place, or removed."""
     new = json.loads(json.dumps(settings))
     hooks = new.setdefault("hooks", {})
@@ -66,7 +67,7 @@ def apply_change(settings, mode, uninstall=False):
     if uninstall:
         pre[:] = kept
     else:
-        entry = {"matcher": MATCHER, "hooks": [{"type": "command", "command": guard_command(mode)}]}
+        entry = {"matcher": MATCHER, "hooks": [{"type": "command", "command": guard_command(mode, script)}]}
         index = next((i for i, e in enumerate(pre) if _is_ours(e)), len(pre))
         pre[:] = kept
         pre.insert(min(index, len(pre)), entry)

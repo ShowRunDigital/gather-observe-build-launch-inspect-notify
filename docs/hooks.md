@@ -22,6 +22,8 @@ python3 scripts/install_hooks.py --uninstall --apply
 
 The installer changes only its own entry, keeps every other hook and setting, writes a timestamped backup before it changes a file, and refuses to touch a settings file that is not valid JSON. On Windows use `python` (or `py`) in place of `python3`; the installed command tries `python3` and falls back to `python`.
 
+In another project, `python3 scripts/install.py --target /path/to/project --harden --apply` installs the hook under `.goblin/` with the secret scan, the gate workflow and the permission rules. See the README's "Guardrails for the project".
+
 ## Warn first, then block
 
 In **warn** mode (the default) every call is allowed. A broken brief or a foreground wait produces a visible message and a note the model sees, so it can correct itself. In **block** mode the call is denied with the reason.
