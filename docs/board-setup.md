@@ -43,7 +43,7 @@ These steps create things on GitHub. Run them yourself, or ask the assistant to 
    ```
 
 5. **Let the workflow write to the board.** The built-in workflow token cannot edit a user-owned Project, so the workflow needs a token of yours:
-   - Create a personal access token with the `project` scope (a classic token; at the time of writing, fine-grained tokens could not reach user-owned Projects, which is UNVERIFIED and worth rechecking in GitHub's documentation).
+   - Create a personal access token (classic; at the time of writing, fine-grained tokens could not reach user-owned Projects, which is UNVERIFIED and worth rechecking in GitHub's documentation). On a **public** repository the `project` scope is enough. On a **private** repository the action also needs `repo`, because it must read the issue; without it the run fails with "Could not resolve to a node with the global id". If you do not want a long-lived `repo` token, use the board's built-in "Auto-add to project" workflow instead and delete `project-board.yml`.
    - Store it as a repository secret and give the workflow the board address. `gh secret set` asks you to paste the token, so it never appears in a command line or shell history:
 
    ```
@@ -51,7 +51,7 @@ These steps create things on GitHub. Run them yourself, or ask the assistant to 
    gh variable set PROJECT_URL --repo OWNER/REPO --body "https://github.com/users/OWNER/projects/N"
    ```
 
-6. **Protect `main`** (optional but recommended): require the **CI green** check and a pull request before merging, in the repository's Settings, Branches.
+6. **Protect `main`** (recommended): see `docs/security-baseline.md` for the rule that is applied. It needs a public repository or a paid plan.
 
 ## Check it works
 
