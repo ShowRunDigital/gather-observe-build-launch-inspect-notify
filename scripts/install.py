@@ -482,6 +482,13 @@ Still yours to do (this tool changes none of it):
   4. Give the Claude Code session a token with the least scope the task needs, or none."""
 
 
+GITLEAKS_NOTE = """
+This project has its own .gitleaks.toml, so the secret scan uses it as is. The install record
+(.goblin/install.json) pairs file names like secret_scan.py with sha256 digests, which the default generic-api-key
+rule flags. Add the [[allowlists]] block from BUILTIN_CONFIG in .goblin/bin/secret_scan.py to your file, or the
+first commit that includes the record will be blocked."""
+
+
 def report(items: list[Item]) -> None:
     for item in items:
         print(f"  {item.state:9} {item.rel}  sha256:{item.digest[:12]}  ({item.reason})")
@@ -535,6 +542,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"done: {changed} file(s) written." if changed else "nothing to do: already current.")
         if args.harden:
             print(NEXT_STEPS)
+            if (target / ".gitleaks.toml").is_file():
+                print(GITLEAKS_NOTE)
         return 0
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
