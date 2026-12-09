@@ -25,6 +25,7 @@ The repository is public. These settings live on GitHub, not in the repository, 
 |---|---|
 | Visibility | public |
 | Secret scanning and push protection | on |
+| Dependabot alerts (turns on the dependency graph) | on; `dependency review` in `security.yml` fails with a 403 without the graph |
 | `main`: required check | `CI green`, up to date before merging (strict) |
 | `main`: conversation resolution | required |
 | `main`: force push and deletion | off |
