@@ -218,14 +218,19 @@ def codex_notes(role):
         "names a Claude Code tool (the Skill tool, Bash, Grep), use the Codex equivalent. UNVERIFIED: no run in Codex "
         "is logged yet, so treat this as documented, not measured.",
         "",
-        "- Sandbox, approvals and model: a custom agent inherits the parent session's settings; this file cannot set "
-        "them. The `MODEL:` line of the report is the exact model id the session reports.",
+        "- Sandbox and approvals: a custom agent inherits the parent session's settings; this file cannot override "
+        "them.",
+        "- Model: this file sets it. The `MODEL:` line of the report is the exact model id the session reports.",
     ]
-    if "edit" not in caps or "shell" not in caps:
+    if "shell" not in caps:
         lines.append(
-            "- Codex cannot remove edit or shell from a custom agent. This role's no-edit and no-shell rules are "
-            "instructions only unless the dispatcher runs it in a read-only sandbox. If the session shows a writable "
-            "sandbox, make no change, run no command, and report that under OPEN."
+            "- The shell tool is turned off for this role, so it may be unable to open local files. If you need a file "
+            "that the brief does not include and you cannot read it, report that under OPEN."
+        )
+    if "edit" not in caps:
+        lines.append(
+            "- This role's no-edit rule is an instruction only, unless the parent session runs in a read-only sandbox. "
+            "Change no file, even if the sandbox is writable."
         )
     if "skills" in caps:
         lines.append(
@@ -235,17 +240,29 @@ def codex_notes(role):
     return "\n".join(lines)
 
 
-def render_codex_agent(role, root, release):
-    head = f"name = {_q(role['name'])}\ndescription = {_q(role['description'])}\ndeveloper_instructions = '''"
+def render_codex_agent(role, models, root, release):
+    tier = models.get(role["tier"])
+    if tier is None or "openai" not in tier:
+        raise GenerateError(f"roles/{role['file']}: tier {role['tier']!r} has no openai model in models.json")
+    head = (
+        f"name = {_q(role['name'])}\ndescription = {_q(role['description'])}\n"
+        f"model = {_q(tier['openai'])}\ndeveloper_instructions = '''"
+    )
     tail = f"{role['body']}\n\n{codex_notes(role)}\n\n{policies_block(role, root)}\n"
     if "'''" in tail:
         raise GenerateError(f"roles/{role['file']}: text must not contain three single quotes (they end a TOML string)")
-    text = seal(head, tail + "'''\n", f"roles/{role['file']}", release)
+    end = "'''\n"
+    if "shell" not in role["tools"]:
+        end += "\n[features]\nshell_tool = false\n"  # a table, so it must follow every top-level key
+    text = seal(head, tail + end, f"roles/{role['file']}", release)
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise GenerateError(f"roles/{role['file']}: would render invalid TOML ({exc})") from None
-    if set(data) != {"name", "description", "developer_instructions"} or data["name"] != role["name"]:
+    keys = {"name", "description", "model", "developer_instructions"}
+    if "shell" not in role["tools"]:
+        keys.add("features")
+    if set(data) != keys or data["name"] != role["name"]:
         raise GenerateError(f"roles/{role['file']}: rendered TOML has the wrong keys")
     return text
 
@@ -263,7 +280,7 @@ def render_all(root=ROOT):
     out = {}
     for role in load_roles(root):
         out[f".claude/agents/{role['name']}.md"] = render_claude_agent(role, models, root, release)
-        out[f".codex/agents/{role['name']}.toml"] = render_codex_agent(role, root, release)
+        out[f".codex/agents/{role['name']}.toml"] = render_codex_agent(role, models, root, release)
     for pack in load_packs(root):
         skill = render_skill(pack, release)
         out[f".claude/skills/pack-{pack['name']}/SKILL.md"] = skill
