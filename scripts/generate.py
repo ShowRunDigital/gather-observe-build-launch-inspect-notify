@@ -9,6 +9,7 @@ Outputs (never edit them by hand):
     .claude/skills/pack-<name>/SKILL.md    Claude Code skill
     .codex/agents/<role>.toml              OpenAI Codex custom agent
     .agents/skills/pack-<name>/SKILL.md    Codex skill
+    AGENTS.md                              CLAUDE.md for Codex
 
 Standard library only, Python 3.11+. Files are written with LF line endings on every platform.
 """
@@ -224,9 +225,10 @@ def codex_notes(role):
     ]
     if "shell" not in caps:
         lines.append(
-            "- The shell tool is turned off for this role. MCP tools from the parent session remain: never use one "
-            "that runs code (a JavaScript or Python REPL, for example) to run a command. If you need a file that the "
-            "brief does not include and you cannot read it, report that under OPEN."
+            "- The shell is here only so you can read files, because Codex has no separate read tool. Run one plain "
+            "command at a time: cat, grep, head, ls, nl, pwd, rg, tail, wc, or `sed -n 1,80p FILE`. No pipes, "
+            "redirects, variables or secret files. The GOBLIN guard refuses anything else where it is installed and "
+            "trusted; elsewhere this is an instruction only. Use no MCP tools."
         )
     if "edit" not in caps:
         lines.append(
@@ -252,18 +254,12 @@ def render_codex_agent(role, models, root, release):
     tail = f"{role['body']}\n\n{codex_notes(role)}\n\n{policies_block(role, root)}\n"
     if "'''" in tail:
         raise GenerateError(f"roles/{role['file']}: text must not contain three single quotes (they end a TOML string)")
-    end = "'''\n"
-    if "shell" not in role["tools"]:
-        end += "\n[features]\nshell_tool = false\n"  # a table, so it must follow every top-level key
-    text = seal(head, tail + end, f"roles/{role['file']}", release)
+    text = seal(head, tail + "'''\n", f"roles/{role['file']}", release)
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise GenerateError(f"roles/{role['file']}: would render invalid TOML ({exc})") from None
-    keys = {"name", "description", "model", "developer_instructions"}
-    if "shell" not in role["tools"]:
-        keys.add("features")
-    if set(data) != keys or data["name"] != role["name"]:
+    if set(data) != {"name", "description", "model", "developer_instructions"} or data["name"] != role["name"]:
         raise GenerateError(f"roles/{role['file']}: rendered TOML has the wrong keys")
     return text
 
@@ -271,6 +267,11 @@ def render_codex_agent(role, models, root, release):
 def render_skill(pack, release):
     head = f"---\nname: pack-{pack['name']}\ndescription: {_q(pack['description'])}\n---"
     return seal(head, pack["body"] + "\n", f"packs/{pack['name']}/PACK.md, updated {pack['updated']}", release)
+
+
+def render_guide(path, release):
+    title, _, rest = path.read_text(encoding="utf-8").replace("\r\n", "\n").partition("\n")
+    return seal(title, rest.strip("\n") + "\n", "CLAUDE.md", release)
 
 
 def render_all(root=ROOT):
@@ -282,6 +283,9 @@ def render_all(root=ROOT):
     for role in load_roles(root):
         out[f".claude/agents/{role['name']}.md"] = render_claude_agent(role, models, root, release)
         out[f".codex/agents/{role['name']}.toml"] = render_codex_agent(role, models, root, release)
+    guide = root / "CLAUDE.md"
+    if guide.is_file():  # Codex reads AGENTS.md, not CLAUDE.md
+        out["AGENTS.md"] = render_guide(guide, release)
     for pack in load_packs(root):
         skill = render_skill(pack, release)
         out[f".claude/skills/pack-{pack['name']}/SKILL.md"] = skill

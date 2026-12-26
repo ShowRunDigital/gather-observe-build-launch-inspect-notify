@@ -1,0 +1,24 @@
+# GOBLIN settings for Codex. Installed by scripts/install.py --harden. Codex loads them only in a trusted project, and
+# ignores the permission profile when `sandbox_mode` is set anywhere or `-s`/`--sandbox` is passed.
+# scripts/codex_doctor.py checks for both.
+web_search = "live"
+default_permissions = "goblin"
+
+[permissions.goblin]
+extends = ":workspace"
+
+# The OS sandbox refuses these to every command Codex runs in it. It does not cover MCP tools.
+[permissions.goblin.filesystem]
+glob_scan_max_depth = 6
+"~/.ssh" = "deny"
+"~/.aws" = "deny"
+
+[permissions.goblin.filesystem.":workspace_roots"]
+".goblin" = "read"
+".githooks" = "read"
+"**/.env" = "deny"
+"**/.env.*" = "deny"
+"**/*.pem" = "deny"
+"**/*.key" = "deny"
+"**/id_rsa*" = "deny"
+"**/id_ed25519*" = "deny"

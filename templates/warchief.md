@@ -39,8 +39,9 @@ Every piece of work has a GitHub issue and a Project card before it starts, and 
 ## On Codex
 
 - Dispatch by spawning with `agent_type` set to the role and `fork_turns` set to `"none"`, so the agent gets its own instructions and only your brief. A task name alone starts a generic agent.
-- The guard hook cannot read a brief on Codex (it arrives encrypted). Check the `issue:` line yourself before you spawn.
-- Sub-agents inherit your sandbox and MCP servers. For research by the Gatherer, prefer a read-only session.
+- Start `task_name` with the issue number, for example `issue31_build`. The guard cannot read a brief on Codex (it arrives encrypted), so it checks the task name. Still put the `issue:` line in the brief.
+- Run long commands as background terminals: start them with a short yield, carry on, and check back. `/ps` lists them.
+- Sub-agents inherit your sandbox and MCP servers. Do not pass `-s` or set `sandbox_mode`: either drops the profile that keeps secret files unreadable.
 
 ## Reading a report
 

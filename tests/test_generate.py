@@ -77,7 +77,8 @@ class TestRendering(unittest.TestCase):
 
     def test_fragments_are_spliced_and_no_reference_is_left(self):
         for rel, text in self.out.items():
-            self.assertNotIn("{{fragment:", text, rel)
+            if rel != "AGENTS.md":  # copied from CLAUDE.md, which explains the syntax
+                self.assertNotIn("{{fragment:", text, rel)
         self.assertIn("**Report contract.**", self.out[".claude/agents/inspector.md"])
         self.assertIn("ISSUE: <owner/repo#N", self.out[".claude/agents/builder.md"])
 
@@ -86,7 +87,7 @@ class TestRendering(unittest.TestCase):
             if rel.endswith(".toml"):
                 data = tomllib.loads(text)
                 self.assertLessEqual({"name", "description", "model", "developer_instructions"}, set(data), rel)
-                self.assertLessEqual(set(data), {"name", "description", "model", "developer_instructions", "features"})
+                self.assertLessEqual(set(data), {"name", "description", "model", "developer_instructions"})
                 self.assertIn("Codex capability notes", data["developer_instructions"])
 
     def test_codex_agents_pin_the_model_of_their_tier(self):
@@ -96,12 +97,10 @@ class TestRendering(unittest.TestCase):
             self.assertEqual(data["model"], models[role["tier"]]["openai"], role["name"])
             self.assertNotIn("TODO", data["model"])
 
-    def test_codex_shell_is_off_only_for_the_gatherer(self):
+    def test_codex_gatherer_keeps_a_shell_for_reading_only(self):
         gatherer = tomllib.loads(self.out[".codex/agents/gatherer.toml"])
-        self.assertEqual(gatherer["features"], {"shell_tool": False})
-        self.assertIn("report that under OPEN", gatherer["developer_instructions"])
-        for role in ("builder", "inspector"):
-            self.assertNotIn("features", tomllib.loads(self.out[f".codex/agents/{role}.toml"]))
+        self.assertNotIn("features", gatherer)
+        self.assertIn("only so you can read files", gatherer["developer_instructions"])
 
     def test_every_output_is_owned_and_lf_only(self):
         for rel, text in self.out.items():

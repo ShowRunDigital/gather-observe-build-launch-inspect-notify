@@ -144,7 +144,18 @@ python3 scripts/install.py --target /path/to/project --adapter codex --harden --
 4. Ask "Describe the loop you run as Warchief." to confirm `AGENTS.md` loaded.
 5. Give it a small first task with an issue line, for example: "Open an issue, then spawn the builder to write a script that counts lines in a file, with tests. Dry run only."
 
-The lead session keeps its own model; the role agents use the ones in `models.json`. Limits are in `docs/hooks.md`. The Gatherer has no shell, but it keeps the MCP tools of your session, including any that run code, and it inherits your sandbox. Use a read-only session (`codex -s read-only`) for research.
+The lead session keeps its own model; the role agents use the ones in `models.json`. Limits are in `docs/hooks.md`. The Gatherer's shell is limited to reading by the guard hook, so without `--harden` and trusted hooks it has a full shell. Do not start Codex with `-s`: that drops the profile that keeps `.env` and key files unreadable.
+
+### Working with Codex only
+
+Nothing here needs Claude Code. The installer, generator, guard, secret scan and tests are plain Python.
+
+```
+python3 .goblin/bin/codex_doctor.py             # in an installed project: is every guardrail really on?
+python3 .goblin/bin/codex_doctor.py --launch    # start Codex only if it is
+```
+
+To work on GOBLIN itself, use `python3 scripts/codex_doctor.py --launch` in this repository. Codex reads the generated `AGENTS.md`, `.codex/hooks.json` and `.codex/rules/`; trust the project and run `/hooks` once. Edit `CLAUDE.md`, then run the generator, to change `AGENTS.md`. The doctor only guards sessions you start through it: a plain `codex`, the desktop app or an IDE skips the check.
 
 ## How to change it
 
