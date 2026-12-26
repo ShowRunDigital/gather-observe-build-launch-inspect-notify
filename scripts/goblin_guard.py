@@ -34,6 +34,7 @@ import sys
 import tomllib
 from collections import Counter
 from datetime import UTC, datetime
+from fnmatch import fnmatch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,7 +56,12 @@ WIDE_SEARCH_RE = {
     "rg": re.compile(r"--(hidden|no-ignore[a-z-]*|unrestricted)(=|$)|-[A-Za-z]*[u.]"),
 }
 RG_RUNS_PROGRAMS_RE = re.compile(r"--(pre|pre-glob|hostname-bin|search-zip)(=|$)|-[A-Za-z]*z")
-PROTECTED_PATH_RE = re.compile(r"(^|/)(\.env(\.[^/]*)?|\.ssh|\.aws|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(pem|key))(/|$)")
+# Case is ignored: on macOS and Windows `.ENV` opens the same file as `.env`.
+PROTECTED_PATH_RE = re.compile(
+    r"(^|/)(\.env(\.[^/]*)?|\.ssh|\.aws|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(pem|key))(/|$)", re.I
+)
+# A hidden-file wildcard such as `.en*` is refused when it could expand to one of these.
+HIDDEN_PROTECTED = (".env", ".env.local", ".ssh", ".aws")
 CLAUDE_WAIT_ADVICE = "rerun it with run_in_background, or hand the wait to a monitor agent"
 CODEX_WAIT_ADVICE = "start it with a short yield so it keeps running as a background terminal, and check back"
 ALIASES = {"sonnet", "haiku"}  # the standard and cheap tiers; opus and fable are the gated tier
@@ -154,9 +160,22 @@ CONTENT_COMMANDS |= {".", "scp", "strings", "tail", "type", "xxd", "Get-Content"
 EXAMPLE_ENV_RE = re.compile(r"\.env\.(example|sample|template)$")
 
 
+def is_protected_word(word):
+    """True for a protected path, or a wildcard on a hidden name that could expand to one."""
+    if PROTECTED_PATH_RE.search(word):
+        return not EXAMPLE_ENV_RE.search(word)
+    name = word.rsplit("/", 1)[-1].lower()
+    return name.startswith(".") and any(c in name for c in "*?[") and any(fnmatch(p, name) for p in HIDDEN_PROTECTED)
+
+
+def shell_text(command):
+    """The command with the quoting a shell would remove taken out, so `.e''nv` reads as `.env`."""
+    return command.replace("'", "").replace('"', "").replace("\\", "")
+
+
 def names_protected_file(text):
     words = re.split(r"[\s\"'`=;|&<>(){},]+", text)
-    return any(PROTECTED_PATH_RE.search(w) and not EXAMPLE_ENV_RE.search(w) for w in words)
+    return any(is_protected_word(w) for w in words)
 
 
 def protected_file_findings(event):
@@ -166,7 +185,7 @@ def protected_file_findings(event):
         return []
     if tool == "Bash":
         command = args.get("command")
-        parts = re.split(r"[;|&\n]+", command) if isinstance(command, str) else []
+        parts = re.split(r"[;|&\n]+", shell_text(command)) if isinstance(command, str) else []
         hit = any(
             p.split()[0].rsplit("/", 1)[-1] in CONTENT_COMMANDS and names_protected_file(p) for p in parts if p.split()
         )
@@ -180,7 +199,7 @@ def protected_file_findings(event):
 def approval_findings(event):
     """Codex is about to ask the human to run something outside the sandbox, where the secret-file denials end."""
     command = (event.get("tool_input") or {}).get("command")
-    if isinstance(command, str) and any(PROTECTED_PATH_RE.search(w) for w in re.split(r"[\s\"'=;|&<>()]+", command)):
+    if isinstance(command, str) and any(is_protected_word(w) for w in re.split(r"[\s=;|&<>()]+", shell_text(command))):
         return [("secret-approval", "this would run outside the sandbox and names a secret file")]
     return []
 
@@ -200,7 +219,7 @@ def is_read_only(command):
     if not words or any(w and all(c in "();<>|&" for c in w) for w in words):
         return False
     name, args = words[0], words[1:]
-    if any(PROTECTED_PATH_RE.search(a) for a in args):
+    if any(is_protected_word(a) for a in args):
         return False
     if name == "sed":  # only `sed -n 1,80p file`: other sed scripts can write files and run commands
         return (

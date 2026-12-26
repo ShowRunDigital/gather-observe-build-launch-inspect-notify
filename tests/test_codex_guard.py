@@ -92,6 +92,14 @@ class CodexSecretReads(unittest.TestCase):
         for args in ({"code": "fs.readFileSync('.env')"}, {"path": "/x/.aws/credentials"}):
             self.assertEqual(rules({"tool_name": "mcp__x__run", "tool_input": args}), ["secret-read"], args)
 
+    def test_case_quoting_and_wildcards_do_not_get_past(self):
+        for command in ("cat .ENV", "cat .e''nv", 'cat .e""nv', "cat .e\\nv", "cat .en*", "cat .e?v", "cat .[e]nv"):
+            event = {"tool_name": "Bash", "tool_input": {"command": command}}
+            self.assertEqual(rules(event), ["secret-read"], command)
+            self.assertFalse(guard.is_read_only(command), command)
+        for command in ("ls .git*", "cat .github/*.md", "cat docs/*.md"):
+            self.assertTrue(guard.is_read_only(command), command)
+
     def test_ordinary_mentions_are_not_flagged(self):
         for command in ("git check-ignore .env", "ls -a", "cat .env.example", "cat environment.py", "echo .env"):
             self.assertEqual(rules({"tool_name": "Bash", "tool_input": {"command": command}}), [], command)
