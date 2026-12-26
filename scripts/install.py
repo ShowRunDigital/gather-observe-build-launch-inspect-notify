@@ -89,6 +89,8 @@ BLOCK_RE = WARCHIEF.regex
 # executable, the guard script's place, and the Claude Code permission rules merged into .claude/settings.json.
 GUARD_SCRIPT = ".goblin/bin/goblin_guard.py"
 SETTINGS = ".claude/settings.json"
+CODEX_HOOKS = ".codex/hooks.json"
+CODEX_RULES = ".codex/rules/goblin.rules"
 HARDEN_COPIES = {
     GUARD_SCRIPT: "scripts/goblin_guard.py",
     ".goblin/bin/secret_scan.py": "scripts/secret_scan.py",
@@ -323,43 +325,46 @@ def current_guard_mode(settings: dict) -> str:
     return "block" if "mode block" in install_hooks.status(settings) else "warn"
 
 
-def plan_settings(target: Path, guard_mode: str | None) -> Item:
-    """Merge the guard hook and the permission deny rules into .claude/settings.json. Only the GOBLIN hook entry and
-    the missing deny rules are added; everything else is kept as found, and nothing is ever removed."""
-    problem = path_problem(target, SETTINGS)
+def plan_settings(target: Path, guard_mode: str | None, host: str = "claude") -> Item:
+    """Merge the guard hook into .claude/settings.json or .codex/hooks.json, and for Claude Code the permission deny
+    rules too. Only GOBLIN's hook entries and the missing deny rules are added; everything else is kept as found."""
+    rel = SETTINGS if host == "claude" else CODEX_HOOKS
+    what = "guard hook (mode {}) and deny rules" if host == "claude" else "guard hook (mode {})"
+    problem = path_problem(target, rel)
     if problem:
-        return Item("json", SETTINGS, "unsafe", problem, "", "")
-    dest = target / SETTINGS
+        return Item("json", rel, "unsafe", problem, "", "")
+    dest = target / rel
     raw, data = None, {}
     if dest.exists():
         raw = dest.read_bytes()
         if len(raw) > MAX_BYTES:
-            return Item("json", SETTINGS, "unsafe", "file is over 1 MiB", "", "", raw)
+            return Item("json", rel, "unsafe", "file is over 1 MiB", "", "", raw)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
-            return Item("json", SETTINGS, "unsafe", "not valid JSON; fix it by hand", "", "", raw)
+            return Item("json", rel, "unsafe", "not valid JSON; fix it by hand", "", "", raw)
         if not isinstance(data, dict):
-            return Item("json", SETTINGS, "unsafe", "must hold a JSON object", "", "", raw)
+            return Item("json", rel, "unsafe", "must hold a JSON object", "", "", raw)
     mode = guard_mode or current_guard_mode(data)
     try:
-        new = install_hooks.apply_change(data, mode, script=GUARD_SCRIPT)
-        perms = new.setdefault("permissions", {})
-        deny = perms.setdefault("deny", []) if isinstance(perms, dict) else None
-        if not isinstance(deny, list):
-            raise install_hooks.InstallError("'permissions' or 'permissions.deny' has the wrong shape")
+        new = install_hooks.apply_change(data, mode, script=GUARD_SCRIPT, host=host)
+        if host == "claude":
+            perms = new.setdefault("permissions", {})
+            deny = perms.setdefault("deny", []) if isinstance(perms, dict) else None
+            if not isinstance(deny, list):
+                raise install_hooks.InstallError("'permissions' or 'permissions.deny' has the wrong shape")
+            deny.extend(rule for rule in DENY_RULES if rule not in deny)
     except install_hooks.InstallError as exc:
-        return Item("json", SETTINGS, "unsafe", str(exc), "", "", raw)
-    deny.extend(rule for rule in DENY_RULES if rule not in deny)
+        return Item("json", rel, "unsafe", str(exc), "", "", raw)
     text = json.dumps(new, indent=2, ensure_ascii=False) + "\n"
     if raw is not None and new == data:
-        return Item("json", SETTINGS, "current", f"guard hook (mode {mode}) and deny rules present", text, "", raw)
-    blocked = None if raw is not None else writable_problem(target, SETTINGS)
+        return Item("json", rel, "current", what.format(mode) + " present", text, "", raw)
+    blocked = None if raw is not None else writable_problem(target, rel)
     if blocked:
-        return Item("json", SETTINGS, "unsafe", blocked, "", "")
+        return Item("json", rel, "unsafe", blocked, "", "")
     if raw is None:
-        return Item("json", SETTINGS, "create", f"new settings: guard hook (mode {mode}) and deny rules", text, "")
-    return Item("json", SETTINGS, "merge", f"add the guard hook (mode {mode}) and missing deny rules", text, "", raw)
+        return Item("json", rel, "create", "new file: " + what.format(mode), text, "")
+    return Item("json", rel, "merge", "add what is missing: " + what.format(mode), text, "", raw)
 
 
 def plan_harden(root: Path, target: Path, adapters: list[str], manifest: dict, guard_mode: str | None) -> list[Item]:
@@ -369,8 +374,11 @@ def plan_harden(root: Path, target: Path, adapters: list[str], manifest: dict, g
     ]
     body = harden_text(root, "templates/harden/gitignore").strip()
     items.append(plan_block(target, ".gitignore", body, generate.version(root), manifest, kind=GITIGNORE))
-    if "claude" in adapters:  # the hook and deny rules are Claude Code settings; Codex has no equivalent here
+    if "claude" in adapters:
         items.append(plan_settings(target, guard_mode))
+    if "codex" in adapters:
+        items.append(plan_file(target, CODEX_RULES, harden_text(root, "templates/harden/goblin.rules"), manifest))
+        items.append(plan_settings(target, guard_mode, "codex"))
     return items
 
 
@@ -477,9 +485,15 @@ def apply_plan(target: Path, items: list[Item], manifest: dict, update: bool) ->
 NEXT_STEPS = """
 Still yours to do (this tool changes none of it):
   1. git config core.hooksPath .githooks      turn on the secret-scan pre-commit hook in each clone
-  2. Commit .goblin/, .claude/, .github/ and .githooks/ and push them in a pull request.
+  2. Commit .goblin/, .github/, .githooks/ and the agent folders, and push them in a pull request.
   3. Protect main on GitHub: require the "Goblin gate" check, up to date before merging, no force pushes or deletions.
-  4. Give the Claude Code session a token with the least scope the task needs, or none."""
+  4. Give the agent session a token with the least scope the task needs, or none."""
+
+CODEX_NEXT_STEPS = """
+For Codex, also:
+  a. Commit .codex/ with the rest.
+  b. Open Codex in the project and trust the project. Untrusted, it ignores the agents, hook and rules.
+  c. Run /hooks and trust the GOBLIN hooks. Until then Codex skips them, with no error."""
 
 
 GITLEAKS_NOTE = """
@@ -542,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"done: {changed} file(s) written." if changed else "nothing to do: already current.")
         if args.harden:
             print(NEXT_STEPS)
+            if "codex" in adapters:
+                print(CODEX_NEXT_STEPS)
             if (target / ".gitleaks.toml").is_file():
                 print(GITLEAKS_NOTE)
         return 0

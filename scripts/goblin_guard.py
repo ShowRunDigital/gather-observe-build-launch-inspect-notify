@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""GOBLIN guard: a Claude Code PreToolUse hook that checks dispatches and the Warchief's waits.
+"""GOBLIN guard: a Claude Code and OpenAI Codex hook that checks dispatches and the Warchief's waits.
+
+On Codex (`--host codex`) the brief reaches the hook encrypted, so a dispatch is checked for its model only, and the
+issue is checked afterwards on the role agent's report (rule `report-no-issue`, always a warning).
 
 Warn mode (the default) allows everything and tells the session what it got wrong. Block mode denies the call.
 It is a speed bump and an audit trail, not a security boundary: a brief is model-written text, so any line in it can
@@ -13,7 +16,8 @@ Rules (names appear in messages and in the log):
 The issue check is format only: it does not ask GitHub whether the issue exists. Fails open: if the event cannot be
 read, the call is allowed with a visible warning. Standard library only, Python 3.11+, runs on macOS, Linux, Windows.
 
-    goblin_guard.py [--mode warn|block]      read one hook event on stdin, print the verdict JSON (or nothing)
+    goblin_guard.py [--host claude|codex] [--mode warn|block]
+                                             read one hook event on stdin, print the verdict (or nothing)
     goblin_guard.py --summary [--project D]  print counts from the decision log
 """
 
@@ -22,6 +26,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +34,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DISPATCH_TOOLS = {"Agent", "Task"}
 SHELL_TOOLS = {"Bash"}
+CODEX_SPAWN_SUFFIX = "spawn_agent"  # observed as `collaborationspawn_agent` on codex-cli 0.180.0
+ROLES = {"gatherer", "builder", "inspector"}
+CLAUDE_WAIT_ADVICE = "rerun it with run_in_background, or hand the wait to a monitor agent"
+CODEX_WAIT_ADVICE = "start it and check back later, or hand the wait to a sub-agent"
 ALIASES = {"sonnet", "haiku"}  # the standard and cheap tiers; opus and fable are the gated tier
 LOG_NAME = ".goblin-state/guard-log.jsonl"
 MIN_REASON_CHARS = 12
@@ -75,6 +84,53 @@ def agent_file_model(project, subagent_type):
     return m.group("model") if m else None
 
 
+def codex_project(cwd):
+    """The nearest directory at or above cwd that holds .codex or .git; cwd itself when none does."""
+    start = Path(cwd)
+    return next((d for d in (start, *start.parents) if (d / ".codex").is_dir() or (d / ".git").exists()), start)
+
+
+def codex_agent_model(project, agent_type):
+    """The model pinned in .codex/agents/<type>.toml, or None."""
+    if not isinstance(agent_type, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", agent_type):
+        return None
+    try:
+        data = tomllib.loads((Path(project) / ".codex" / "agents" / f"{agent_type}.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    model = data.get("model")
+    return model if isinstance(model, str) else None
+
+
+def model_findings(model, root, advice):
+    model = model.strip().strip("\"'") if isinstance(model, str) else None
+    if not model:
+        return [("no-model", f"the dispatch names no model; {advice}")]
+    if model.lower() == "inherit":
+        return [("inherit-model", "`inherit` can silently become the expensive model; name an exact model")]
+    if model not in allowed_models(root) and model.lower() not in ALIASES:
+        why = f"model {model!r} is not in models.json (or is the gated tier); it needs the human's recorded OK"
+        return [("unapproved-model", why)]
+    return []
+
+
+def codex_dispatch_findings(tool_input, project, root=ROOT):
+    # A model in the agent file takes precedence over one passed to the spawn call.
+    model = codex_agent_model(project, tool_input.get("agent_type")) or tool_input.get("model")
+    return model_findings(model, root, "set `agent_type` to a role agent that pins one, or pass `model`")
+
+
+def report_findings(event):
+    """A role agent's report must carry the issue it worked on. This runs after the work, so it can only warn."""
+    text = event.get("last_assistant_message")
+    if event.get("agent_type") not in ROLES or not isinstance(text, str):
+        return []
+    for m in re.finditer(r"^ISSUE:[ \t]*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#(\d+)\b", text, re.M):
+        if int(m.group(1)) > 0:
+            return []
+    return [("report-no-issue", "the agent's report has no `ISSUE: owner/repo#N` line; check the brief named one")]
+
+
 def dispatch_findings(tool_input, project, root=ROOT):
     prompt = tool_input.get("prompt") if isinstance(tool_input.get("prompt"), str) else ""
     found = []
@@ -83,20 +139,7 @@ def dispatch_findings(tool_input, project, root=ROOT):
     if not (isinstance(model, str) and model.strip()):
         m = MODEL_LINE_RE.search(prompt)
         model = m.group("model") if m else agent_file_model(project, tool_input.get("subagent_type"))
-    model = model.strip().strip("\"'") if isinstance(model, str) else None
-    if not model:
-        found.append(
-            ("no-model", "the dispatch names no model; add a `model:` line, or use a role agent that pins one")
-        )
-    elif model.lower() == "inherit":
-        found.append(("inherit-model", "`inherit` can silently become the expensive model; name an exact model"))
-    elif model not in allowed_models(root) and model.lower() not in ALIASES:
-        found.append(
-            (
-                "unapproved-model",
-                f"model {model!r} is not in models.json (or is the gated tier); it needs the human's recorded OK",
-            )
-        )
+    found += model_findings(model, root, "add a `model:` line, or use a role agent that pins one")
 
     issues = list(ISSUE_RE.finditer(prompt))
     if not issues:
@@ -115,7 +158,7 @@ def _seconds(arg):
     return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
 
 
-def wait_findings(command, background):
+def wait_findings(command, background, advice=CLAUDE_WAIT_ADVICE):
     if background or not isinstance(command, str):
         return []
     exempt = EXEMPT_RE.search(command)
@@ -135,31 +178,44 @@ def wait_findings(command, background):
     return [
         (
             "lead-wait",
-            f"this command {why}. The lead never waits: rerun it with run_in_background, or hand the wait to a monitor "
-            "agent. If a foreground wait is intended, add `# lead-wait: ok - <reason>`",
+            f"this command {why}. The lead never waits: {advice}. If a foreground wait is intended, add "
+            "`# lead-wait: ok - <reason>`",
         )
     ]
 
 
-def evaluate(event, root=ROOT):
+def is_dispatch(tool, host):
+    if host == "codex":
+        return isinstance(tool, str) and tool.endswith(CODEX_SPAWN_SUFFIX)
+    return tool in DISPATCH_TOOLS
+
+
+def evaluate(event, root=ROOT, host="claude"):
     """The list of (rule, message) findings for one hook event."""
     tool = event.get("tool_name")
     tool_input = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
     project = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
-    if tool in DISPATCH_TOOLS:
+    if host == "codex" and event.get("hook_event_name") == "SubagentStop":
+        return report_findings(event)
+    if is_dispatch(tool, host):
+        if host == "codex":
+            return codex_dispatch_findings(tool_input, codex_project(project), root)
         return dispatch_findings(tool_input, project, root)
     if tool in SHELL_TOOLS:
         if event.get("agent_id") or event.get("agent_type"):  # a subagent may watch; only the lead may not
             return []
-        return wait_findings(tool_input.get("command"), tool_input.get("run_in_background") is True)
+        advice = CODEX_WAIT_ADVICE if host == "codex" else CLAUDE_WAIT_ADVICE
+        return wait_findings(tool_input.get("command"), tool_input.get("run_in_background") is True, advice)
     return []
 
 
-def render(findings, mode):
+def render(findings, mode, event_name="PreToolUse"):
     """The JSON the hook prints, or an empty string for a clean call."""
     if not findings:
         return ""
     reason = "goblin guard: " + "; ".join(f"[{rule}] {msg}" for rule, msg in findings)
+    if event_name != "PreToolUse":  # after the fact: there is no call to deny
+        return json.dumps({"systemMessage": reason})
     if mode == "block":
         return json.dumps(
             {
@@ -181,17 +237,31 @@ def render(findings, mode):
     )
 
 
-def log_decision(project, event, findings, mode):
+def _log_tool(event, host):
+    tool = event.get("tool_name")
+    if event.get("hook_event_name") == "SubagentStop":
+        return "SubagentStop"
+    if is_dispatch(tool, host):
+        return "Agent" if host == "codex" else tool
+    return tool if tool in SHELL_TOOLS else "other"
+
+
+def _decision(event, mode):
+    return "deny" if mode == "block" and event.get("hook_event_name") != "SubagentStop" else "warn"
+
+
+def log_decision(project, event, findings, mode, host="claude"):
     """Append one counts-only line: no prompt, command or path text ever goes in the log. Best effort."""
-    st = event.get("subagent_type") or (event.get("tool_input") or {}).get("subagent_type")
+    args = event.get("tool_input") or {}
+    st = event.get("subagent_type") or args.get("subagent_type") or args.get("agent_type") or event.get("agent_type")
     st = st if isinstance(st, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}", st) else None
     record = {
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
-        "tool": event.get("tool_name") if event.get("tool_name") in DISPATCH_TOOLS | SHELL_TOOLS else "other",
+        "tool": _log_tool(event, host),
         "role": st,
         "mode": mode,
         "rules": [r for r, _ in findings],
-        "decision": "allow" if not findings else ("deny" if mode == "block" else "warn"),
+        "decision": "allow" if not findings else _decision(event, mode),
     }
     try:
         path = Path(project) / LOG_NAME
@@ -224,12 +294,13 @@ def main(argv=None, stdin=None, stdout=None):
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--mode", choices=("warn", "block"), default=os.environ.get("GOBLIN_GUARD_MODE", "warn"))
+    ap.add_argument("--host", choices=("claude", "codex"), default="claude")
     ap.add_argument("--summary", action="store_true", help="print counts from the decision log and exit")
     ap.add_argument("--project", default=os.environ.get("CLAUDE_PROJECT_DIR", "."))
     try:
         args, _ = ap.parse_known_args(argv)  # unknown words are ignored: the hook must never fail on its command line
     except SystemExit:
-        args = argparse.Namespace(mode="warn", summary=False, project=".")
+        args = argparse.Namespace(mode="warn", summary=False, project=".", host="claude")
     if args.summary:
         print(summary(args.project), file=stdout)
         return 0
@@ -237,14 +308,17 @@ def main(argv=None, stdin=None, stdout=None):
         event = json.loads(stdin.read())
         if not isinstance(event, dict):
             raise ValueError("event is not an object")
-        findings = evaluate(event)
+        findings = evaluate(event, host=args.host)
     except Exception as exc:  # a hook must fail open and say so
         msg = f"goblin guard: could not check this call ({type(exc).__name__}); allowed without a check"
         print(json.dumps({"systemMessage": msg}), file=stdout)
         return 0
-    if findings or event.get("tool_name") in DISPATCH_TOOLS:
-        log_decision(event.get("cwd") or args.project, event, findings, args.mode)
-    out = render(findings, args.mode)
+    if findings or is_dispatch(event.get("tool_name"), args.host):
+        project = event.get("cwd") or args.project
+        if args.host == "codex":
+            project = codex_project(project)
+        log_decision(project, event, findings, args.mode, args.host)
+    out = render(findings, args.mode, event.get("hook_event_name") or "PreToolUse")
     if out:
         print(out, file=stdout)
     return 0

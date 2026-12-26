@@ -36,6 +36,29 @@ python3 scripts/goblin_guard.py --summary
 
 Flip to block only after the log shows the warnings are real and not noise. Then `install_hooks.py --mode block --apply`.
 
+## Codex
+
+```
+python3 scripts/install_hooks.py --host codex            # preview .codex/hooks.json
+python3 scripts/install_hooks.py --host codex --apply
+```
+
+Then open Codex in the project, trust the project, and run `/hooks` to trust the GOBLIN hooks. Until both are done Codex skips them without an error. A changed hook (a new mode, say) has to be trusted again.
+
+What differs from Claude Code, measured on codex-cli 0.180.0 on macOS:
+
+| Topic | On Codex |
+|---|---|
+| Dispatch check | The spawn tool is `collaborationspawn_agent`. The matcher must cover the whole name; `Agent` and `spawn_agent` did not match it. |
+| Model rules | The role agent file's model, else the spawn call's `model`. Neither gives `no-model`. |
+| Issue rules | The brief reaches the hook encrypted, so `no-issue` cannot run. Instead `report-no-issue` checks the `ISSUE:` line of a role agent's report after it finishes. It only warns. |
+| `lead-wait` | Same patterns. Sub-agent commands carry `agent_id` and are skipped. |
+| Block mode | A denied shell command or spawn does not run. |
+
+`--harden` also installs `.codex/rules/goblin.rules`, which refuses force pushes, pull request merges, repository deletion, `gh secret`, `gh auth token` and `rm -rf`. Codex has no rule here for reading `.env` or key files, so the Claude Code read denials have no Codex counterpart. The rules are prefix matches, and Codex does not split a script that uses redirection, variables or wildcards, so they are easy to get past.
+
+Not measured: Windows (the `commandWindows` form is tested only through Python), and the Codex desktop app and IDE.
+
 ## Limits
 
 - A speed bump, not a security boundary. A brief is model-written text, so a line in it can be written by a model that a prompt injection has talked into it.

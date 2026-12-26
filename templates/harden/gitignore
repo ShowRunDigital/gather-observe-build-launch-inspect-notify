@@ -11,3 +11,4 @@ id_ed25519*
 credentials.json
 .goblin-state/
 .claude/settings.json.bak-*
+.codex/hooks.json.bak-*

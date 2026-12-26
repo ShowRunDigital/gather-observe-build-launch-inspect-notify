@@ -36,6 +36,12 @@ Every piece of work has a GitHub issue and a Project card before it starts, and 
 5. Set the round number. Round 1 has no prior findings; round N lists the findings addressed, by number.
 6. Set stop conditions: what the agent returns on rather than guess.
 
+## On Codex
+
+- Dispatch by spawning with `agent_type` set to the role and `fork_turns` set to `"none"`, so the agent gets its own instructions and only your brief. A task name alone starts a generic agent.
+- The guard hook cannot read a brief on Codex (it arrives encrypted). Check the `issue:` line yourself before you spawn.
+- Sub-agents inherit your sandbox and MCP servers. For research by the Gatherer, prefer a read-only session.
+
 ## Reading a report
 
 - Read the shared header first. `GATE` must show an exit code you believe, `TREE` must be clean for an Inspector, `MODEL` must match the dispatch. If any is missing the report is incomplete: re-dispatch with a note; do not fill it in yourself.

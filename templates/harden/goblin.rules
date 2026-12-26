@@ -1,0 +1,48 @@
+# GOBLIN command rules for Codex. A speed bump, not a wall: they match the start of a command, so a different
+# spelling gets past them. Branch protection on the remote and a narrow token are the real boundary.
+# Installed by scripts/install.py --harden. Codex loads them only in a trusted project.
+
+prefix_rule(
+    pattern = ["git", "push", ["--force", "-f", "--force-with-lease"]],
+    decision = "forbidden",
+    justification = "GOBLIN: no force pushes. Ask the human.",
+    match = ["git push --force", "git push -f origin main"],
+    not_match = ["git push origin main"],
+)
+
+prefix_rule(
+    pattern = ["gh", "pr", "merge"],
+    decision = "forbidden",
+    justification = "GOBLIN: merging is the human's step.",
+    match = ["gh pr merge 1"],
+    not_match = ["gh pr view 1"],
+)
+
+prefix_rule(
+    pattern = ["gh", "repo", "delete"],
+    decision = "forbidden",
+    justification = "GOBLIN: deleting a repository is the human's step.",
+    match = ["gh repo delete owner/repo"],
+)
+
+prefix_rule(
+    pattern = ["gh", "secret"],
+    decision = "forbidden",
+    justification = "GOBLIN: secrets are the human's to manage.",
+    match = ["gh secret list"],
+)
+
+prefix_rule(
+    pattern = ["gh", "auth", "token"],
+    decision = "forbidden",
+    justification = "GOBLIN: never print a token.",
+    match = ["gh auth token"],
+)
+
+prefix_rule(
+    pattern = ["rm", "-rf"],
+    decision = "forbidden",
+    justification = "GOBLIN: remove named files, or ask the human.",
+    match = ["rm -rf build"],
+    not_match = ["rm build/out.txt"],
+)
