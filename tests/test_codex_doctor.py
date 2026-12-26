@@ -16,9 +16,19 @@ MODELS = {"gpt-6.2-sol", "gpt-6-luna"}
 CONFIG = {"default_permissions": "goblin", "sandbox_mode": None}
 
 
-def hook(event, trust="trusted", enabled=True):
-    command = "python3 x/goblin_guard.py --host codex"
-    return {"eventName": event, "command": command, "trustStatus": trust, "enabled": enabled}
+install_spec = importlib.util.spec_from_file_location("install_hooks", REPO / "scripts" / "install_hooks.py")
+install_hooks = importlib.util.module_from_spec(install_spec)
+install_spec.loader.exec_module(install_hooks)
+
+
+def hook(event, trust="trusted", enabled=True, command=None, matcher=None):
+    return {
+        "eventName": event,
+        "command": command or install_hooks.codex_commands("warn", ".goblin/bin/goblin_guard.py")[0],
+        "matcher": doctor.MATCHERS[event] if matcher is None else matcher,
+        "trustStatus": trust,
+        "enabled": enabled,
+    }
 
 
 def good_hooks():
@@ -53,14 +63,38 @@ class Doctor(unittest.TestCase):
             code, out, _ = self.run_doctor(hooks)
             self.assertEqual(code, 1, out)
 
+    def test_a_hook_that_is_not_as_installed_fails(self):
+        for bad in (
+            hook("preToolUse", command="true # scripts/goblin_guard.py"),
+            hook("preToolUse", matcher="nothing"),
+            hook("preToolUse", command="python3 scripts/goblin_guard.py"),
+        ):
+            code, out, _ = self.run_doctor([bad, *good_hooks()[1:]])
+            self.assertEqual(code, 1, out)
+            self.assertIn("not as installed", out)
+
+    def test_both_installed_command_forms_are_recognised(self):
+        for mode in ("warn", "block"):
+            for script in ("scripts/goblin_guard.py", ".goblin/bin/goblin_guard.py"):
+                posix, windows = install_hooks.codex_commands(mode, script)
+                self.assertTrue(doctor.COMMAND_RE.fullmatch(posix), posix)
+                self.assertTrue(doctor.WINDOWS_RE.fullmatch(windows), windows)
+
+    def test_the_expected_matchers_are_the_installed_ones(self):
+        installed = install_hooks.apply_change({}, "block", host="codex")["hooks"]
+        found = {name[0].lower() + name[1:]: entries[0]["matcher"] for name, entries in installed.items()}
+        self.assertEqual(found, doctor.MATCHERS)
+
     def test_a_missing_model_fails(self):
         code, out, _ = self.run_doctor(good_hooks(), models={"gpt-6-luna"})
         self.assertEqual(code, 1)
         self.assertIn("gpt-6.2-sol", out)
 
     def test_launch_starts_codex_only_when_everything_passes(self):
-        _, _, launched = self.run_doctor(good_hooks(), extra=("--launch", "-m", "x", "hello"))
-        self.assertEqual(launched, [["codex", "--cd", str(REPO), "-m", "x", "hello"]])
+        _, _, launched = self.run_doctor(good_hooks(), extra=("--launch", "-m", "x", "say hello"))
+        self.assertEqual(launched, [["codex", "--cd", str(REPO), "-m", "x", "say hello"]])
+        _, _, launched = self.run_doctor(good_hooks(), extra=("--launch", "resume", "--last"))
+        self.assertEqual(len(launched), 1)
         code, _, launched = self.run_doctor([], extra=("--launch",))
         self.assertEqual((code, launched), (1, []))
 
@@ -74,6 +108,11 @@ class Doctor(unittest.TestCase):
             ["-p", "other"],
             ["--approve-for-me"],
             ["sandbox"],
+            ["exec-server"],
+            ["logout"],
+            ["delete", "x"],
+            ["update"],
+            ["remote-control", "start"],
         ):
             code, _, launched = self.run_doctor(good_hooks(), extra=("--launch", *extra))
             self.assertEqual((code, launched), (2, []), extra)

@@ -12,6 +12,10 @@ extends = ":workspace"
 glob_scan_max_depth = 6
 "~/.ssh" = "deny"
 "~/.aws" = "deny"
+"~/.netrc" = "deny"
+"~/.git-credentials" = "deny"
+"~/.pgpass" = "deny"
+"~/.codex/auth.json" = "deny"
 
 [permissions.goblin.filesystem.":workspace_roots"]
 ".goblin" = "read"
@@ -22,3 +26,9 @@ glob_scan_max_depth = 6
 "**/*.key" = "deny"
 "**/id_rsa*" = "deny"
 "**/id_ed25519*" = "deny"
+"**/id_ecdsa*" = "deny"
+"**/id_dsa*" = "deny"
+"**/*.p12" = "deny"
+"**/*.pfx" = "deny"
+"**/.envrc" = "deny"
+"**/.netrc" = "deny"
