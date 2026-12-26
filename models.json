@@ -3,7 +3,7 @@
   "tiers": {
     "standard": {
       "claude": "claude-sonnet-5-5",
-      "openai": "gpt-6-sol"
+      "openai": "gpt-6.2-sol"
     },
     "cheap": {
       "claude": "claude-haiku-5-5",
