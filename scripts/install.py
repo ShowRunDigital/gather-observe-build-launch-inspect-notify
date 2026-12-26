@@ -96,6 +96,7 @@ HARDEN_COPIES = {
     ".goblin/bin/secret_scan.py": "scripts/secret_scan.py",
     ".goblin/bin/check_pr_links.py": "scripts/check_pr_links.py",
     ".goblin/models.json": "models.json",
+    ".goblin/ruff.toml": "templates/harden/ruff.toml",
     ".githooks/pre-commit": "templates/harden/pre-commit",
     ".github/workflows/goblin-gate.yml": "templates/harden/goblin-gate.yml",
     ".github/pull_request_template.md": ".github/pull_request_template.md",

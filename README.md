@@ -67,6 +67,7 @@ python3 scripts/install.py --target /path/to/project --harden --guard-mode block
 | What it adds | What it is for |
 |---|---|
 | Guard hook and its files in `.goblin/` (warn mode by default) | Flags a dispatch with no exact model or no issue, and the Warchief waiting in the foreground. A speed bump, not a boundary. |
+| `.goblin/ruff.toml` | Keeps GOBLIN's own scripts out of your Ruff gate. |
 | Secret scan in `.goblin/bin/` and a `.githooks/pre-commit` hook | Blocks a commit that contains a secret. Pinned gitleaks, checked by hash. |
 | `.github/workflows/goblin-gate.yml` | Scans the full history for secrets and checks that each pull request links an issue. Its `Goblin gate` job is the one to require. |
 | Issue and pull request templates | Keep the issue-per-change rule. |
