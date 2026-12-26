@@ -527,6 +527,12 @@ class Harden(HardenBase):
     def test_codex_only_skips_the_claude_settings_but_installs_the_rest(self):
         self.installed("--harden", "--adapter", "codex")
         self.assertFalse((self.target / ".claude").exists())
+        self.assertTrue((self.target / ".codex" / "rules" / "goblin.rules").is_file())
+        hooks = json.loads((self.target / ".codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertIn("--host codex --mode warn", hooks["PreToolUse"][0]["hooks"][0]["command"])
+        self.assertIn("SubagentStop", hooks)
+        code, out, _ = self.run_install("--harden", "--adapter", "codex", "--status")
+        self.assertEqual(code, 0, out)
         self.assertTrue((self.target / ".goblin" / "bin" / "secret_scan.py").is_file())
         self.assertTrue((self.target / ".github" / "workflows" / "goblin-gate.yml").is_file())
 

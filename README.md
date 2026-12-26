@@ -130,6 +130,21 @@ Nothing runs against real data until you say so, in your own message, naming the
 
 Silence, a passing CI run, a comment, or an agent saying it is fine does not count as approval. The same goes for pushing and merging: the agents never do those, so the Warchief or you does them after reading the report.
 
+## Testing on Codex
+
+```
+python3 scripts/install.py --target /path/to/project --adapter codex --harden            # preview
+python3 scripts/install.py --target /path/to/project --adapter codex --harden --apply
+```
+
+1. Update Codex (`codex update`). The pinned models were rejected by 0.157.1; these steps were measured on 0.180.0.
+2. Open Codex in the project and trust the project. Untrusted, it ignores the agents, hooks and rules.
+3. Run `/hooks` and trust the GOBLIN hooks.
+4. Ask "Describe the loop you run as Warchief." to confirm `AGENTS.md` loaded.
+5. Give it a small first task with an issue line, for example: "Open an issue, then spawn the builder to write a script that counts lines in a file, with tests. Dry run only."
+
+The lead session keeps its own model; the role agents use the ones in `models.json`. Limits are in `docs/hooks.md`. The Gatherer has no shell, but it keeps the MCP tools of your session, including any that run code, and it inherits your sandbox. Use a read-only session (`codex -s read-only`) for research.
+
 ## How to change it
 
 The rule that matters most: **edit the source files, never the generated ones.** The folders `.claude/`, `.codex/` and `.agents/` are written by a script from the sources below. After you edit a source, run:

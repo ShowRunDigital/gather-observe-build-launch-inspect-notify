@@ -215,8 +215,8 @@ def codex_notes(role):
         "## Codex capability notes",
         "",
         "This is a Codex custom agent generated from the same role text as the Claude Code agent. Where the text above "
-        "names a Claude Code tool (the Skill tool, Bash, Grep), use the Codex equivalent. UNVERIFIED: no run in Codex "
-        "is logged yet, so treat this as documented, not measured.",
+        "names a Claude Code tool (the Skill tool, Bash, Grep), use the Codex equivalent. Measured on codex-cli "
+        "0.180.0: this agent loads when spawned by name with its pinned model. A full task has not been logged.",
         "",
         "- Sandbox and approvals: a custom agent inherits the parent session's settings; this file cannot override "
         "them.",
@@ -224,8 +224,9 @@ def codex_notes(role):
     ]
     if "shell" not in caps:
         lines.append(
-            "- The shell tool is turned off for this role, so it may be unable to open local files. If you need a file "
-            "that the brief does not include and you cannot read it, report that under OPEN."
+            "- The shell tool is turned off for this role. MCP tools from the parent session remain: never use one "
+            "that runs code (a JavaScript or Python REPL, for example) to run a command. If you need a file that the "
+            "brief does not include and you cannot read it, report that under OPEN."
         )
     if "edit" not in caps:
         lines.append(
