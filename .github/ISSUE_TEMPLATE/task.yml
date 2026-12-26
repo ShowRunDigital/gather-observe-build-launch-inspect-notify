@@ -29,6 +29,7 @@ body:
         - Python 3.11 or later
         - PowerShell, both Windows PowerShell 5.1 and PowerShell 7
         - PowerShell 7 only
+        - Swift (say the platform and minimum OS in the outcome)
         - Other (say which in the outcome)
     validations:
       required: true
@@ -46,7 +47,7 @@ body:
     id: packs
     attributes:
       label: Packs to load
-      description: For example python-scripting, powershell-scripting. Leave blank if none.
+      description: For example python-scripting, powershell-scripting, swift. Leave blank if none.
   - type: checkboxes
     id: safe
     attributes:

@@ -1,6 +1,6 @@
 # G.O.B.L.I.N.
 
-**Gather, Observe, Build, Launch, Inspect, Notify.** A small, portable setup for running AI coding agents (Claude Code, OpenAI Codex) on scripting work, mostly Python and some PowerShell, with a human in charge.
+**Gather, Observe, Build, Launch, Inspect, Notify.** A small, portable setup for running AI coding agents (Claude Code, OpenAI Codex) on scripting work, mostly Python, with some PowerShell and Swift, with a human in charge.
 
 Status: the scaffold is complete. Roles, policies, templates, the generator, two scripting packs, the guard hook (warn mode), GitHub templates, CI and a security baseline are in place. No real task has been run through the roles yet (see the roadmap below).
 
@@ -203,7 +203,7 @@ Switch the guard to blocking (`--mode block --apply`) only after the log shows i
 
 - `roles/` agent personas (sources). `policies/` rules appended to every role. `fragments/` shared snippets spliced in with `{{fragment:NAME}}`.
 - `templates/` the Warchief prompt and the work brief. `models.json` pins model ids per host.
-- `packs/` domain knowledge loaded on demand (`python-scripting`, `powershell-scripting`).
+- `packs/` domain knowledge loaded on demand (`python-scripting`, `powershell-scripting`, `swift`).
 - Generated host files (`.claude/`, `.codex/`, `.agents/`) come from the sources via `python3 scripts/generate.py`; never edit them by hand. `python3 scripts/generate.py --check` fails on drift.
 
 ## Roadmap
