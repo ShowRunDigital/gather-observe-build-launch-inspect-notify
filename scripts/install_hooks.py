@@ -26,7 +26,7 @@ MARKER = "goblin_guard.py"
 DEFAULT_SCRIPT = f"scripts/{MARKER}"
 MATCHER = "Agent|Task|Bash"
 # Codex matches the whole tool name, and the spawn tool is `collaborationspawn_agent`, so `Agent` does not catch it.
-CODEX_MATCHER = "Bash|.*spawn_agent"
+CODEX_MATCHER = "Bash|apply_patch|mcp__.*|.*spawn_agent"
 CODEX_REPORT_MATCHER = "gatherer|builder|inspector"
 SETTINGS_PATHS = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json"}
 
@@ -80,6 +80,7 @@ def _entries(mode, script, host):
     handler = {"type": "command", "command": command, "commandWindows": windows}
     return {
         "PreToolUse": {"matcher": CODEX_MATCHER, "hooks": [handler]},
+        "PermissionRequest": {"matcher": "Bash", "hooks": [dict(handler)]},
         "SubagentStop": {"matcher": CODEX_REPORT_MATCHER, "hooks": [dict(handler)]},
     }
 

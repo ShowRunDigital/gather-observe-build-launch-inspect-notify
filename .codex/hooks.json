@@ -1,0 +1,40 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch|mcp__.*|.*spawn_agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/goblin_guard.py\" --host codex --mode warn || python \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/goblin_guard.py\" --host codex --mode warn || true",
+            "commandWindows": "python -c \"import os,runpy,subprocess,sys;r=subprocess.run(['git','rev-parse','--show-toplevel'],capture_output=True,text=True).stdout.strip() or '.';p=os.path.join(r,'scripts/goblin_guard.py');sys.argv=[p,'--host','codex','--mode','warn'];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\""
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "gatherer|builder|inspector",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/goblin_guard.py\" --host codex --mode warn || python \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/goblin_guard.py\" --host codex --mode warn || true",
+            "commandWindows": "python -c \"import os,runpy,subprocess,sys;r=subprocess.run(['git','rev-parse','--show-toplevel'],capture_output=True,text=True).stdout.strip() or '.';p=os.path.join(r,'scripts/goblin_guard.py');sys.argv=[p,'--host','codex','--mode','warn'];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\""
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/goblin_guard.py\" --host codex --mode warn || python \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/scripts/goblin_guard.py\" --host codex --mode warn || true",
+            "commandWindows": "python -c \"import os,runpy,subprocess,sys;r=subprocess.run(['git','rev-parse','--show-toplevel'],capture_output=True,text=True).stdout.strip() or '.';p=os.path.join(r,'scripts/goblin_guard.py');sys.argv=[p,'--host','codex','--mode','warn'];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\""
+          }
+        ]
+      }
+    ]
+  }
+}

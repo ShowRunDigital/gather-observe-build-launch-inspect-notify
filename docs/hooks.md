@@ -51,11 +51,17 @@ What differs from Claude Code, measured on codex-cli 0.180.0 on macOS:
 |---|---|
 | Dispatch check | The spawn tool is `collaborationspawn_agent`. The matcher must cover the whole name; `Agent` and `spawn_agent` did not match it. |
 | Model rules | The role agent file's model, else the spawn call's `model`. Neither gives `no-model`. |
-| Issue rules | The brief reaches the hook encrypted, so `no-issue` cannot run. Instead `report-no-issue` checks the `ISSUE:` line of a role agent's report after it finishes. It only warns. |
+| Issue rules | The brief reaches the hook encrypted, so `no-issue` checks the spawn's `task_name`, which must start `issue<N>_` for a role agent. `report-no-issue` checks the report's `ISSUE:` line afterwards; block mode sends it back once. |
+| Secret reads | `secret-read` denies a reading command, or an MCP call, that names a secret file, for every agent and in warn mode too. It still applies when `-s` drops the sandbox profile. It matches text, so a disguised name gets past it. |
+| Approvals | `secret-approval` denies a request to run, outside the sandbox, a command that names a secret file. Codex also tells the model not to ask for this when a profile denies the read, so the hook is a backstop and has not fired in a live run. It matches command text only. |
 | `lead-wait` | Same patterns. Sub-agent commands carry `agent_id` and are skipped. |
-| Block mode | A denied shell command or spawn does not run. |
+| Block mode | A denied shell command or spawn does not run. A role report with no `ISSUE:` line is sent back once. |
+| Role tool lists | `role-tool` and `role-spawn` hold a role sub-agent to its `tools:` line: no MCP tools or spawning for any role, no patches for the Gatherer or Inspector. They deny in warn mode too. |
+| Gatherer shell | Codex reads files through the shell, so the Gatherer keeps it and `read-only-shell` allows one plain command: `cat`, `grep`, `head`, `ls`, `nl`, `pwd`, `rg`, `tail`, `wc` or `sed -n 1,80p FILE`. Pipes, redirects, variables and obvious secret files are refused, in warn mode too. It filters command text and is not a sandbox. Without trusted hooks (or without `--harden`) the Gatherer has a full shell. |
 
-`--harden` also installs `.codex/rules/goblin.rules`, which refuses force pushes, pull request merges, repository deletion, `gh secret`, `gh auth token` and `rm -rf`. Codex has no rule here for reading `.env` or key files, so the Claude Code read denials have no Codex counterpart. The rules are prefix matches, and Codex does not split a script that uses redirection, variables or wildcards, so they are easy to get past.
+`--harden` also installs `.codex/rules/goblin.rules`, which refuses force pushes, pull request merges, repository deletion, `gh secret`, `gh auth token` and `rm -rf`. It also installs `.codex/config.toml`: a permission profile that makes the OS sandbox refuse `.env`, key files, `~/.ssh` and `~/.aws` to every sandboxed command, keeps `.goblin/` and `.githooks/` read-only, and turns live web search on. Codex ignores the profile if `sandbox_mode` is set or `-s` is passed, and it does not cover MCP tools or a command you approve to run outside the sandbox. An existing `.codex/config.toml` keeps its text, with GOBLIN's settings added in marked sections; if it already sets `sandbox_mode`, `default_permissions` or a `goblin` profile, the install stops without writing. The rules are prefix matches, and Codex does not split a script that uses redirection, variables or wildcards, so they are easy to get past.
+
+The role limits cannot see hosted tools such as web search, or edits made by a shell command. Like every hook they apply only once trusted.
 
 Not measured: Windows (the `commandWindows` form is tested only through Python), and the Codex desktop app and IDE.
 

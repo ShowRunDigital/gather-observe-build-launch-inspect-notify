@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """GOBLIN guard: a Claude Code and OpenAI Codex hook that checks dispatches and the Warchief's waits.
 
-On Codex (`--host codex`) the brief reaches the hook encrypted, so a dispatch is checked for its model only, and the
-issue is checked afterwards on the role agent's report (rule `report-no-issue`, always a warning).
+On Codex (`--host codex`) the brief reaches the hook encrypted but the spawn's `task_name` does not, so a role
+agent's task name must start with its issue number (`issue31_build`). The report is checked again afterwards (rule
+`report-no-issue`; block mode sends it back once). A request to run a command that names a secret file outside the
+sandbox is denied (rule `secret-approval`). Codex agent files cannot list tools, so the guard also holds each role to
+its tool list (rules `role-tool` and `role-spawn`). Those two deny in warn mode too, as a tool list does in Claude
+Code.
 
 Warn mode (the default) allows everything and tells the session what it got wrong. Block mode denies the call.
 It is a speed bump and an audit trail, not a security boundary: a brief is model-written text, so any line in it can
@@ -25,6 +29,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import tomllib
 from collections import Counter
@@ -36,8 +41,23 @@ DISPATCH_TOOLS = {"Agent", "Task"}
 SHELL_TOOLS = {"Bash"}
 CODEX_SPAWN_SUFFIX = "spawn_agent"  # observed as `collaborationspawn_agent` on codex-cli 0.180.0
 ROLES = {"gatherer", "builder", "inspector"}
+# What each role's `tools:` line in roles/ leaves out, as Codex tool names. A test keeps this in step with roles/.
+ROLE_DENIED_TOOLS = {"gatherer": {"apply_patch"}, "inspector": {"apply_patch"}, "builder": set()}
+ALWAYS_DENY = {"role-tool", "role-spawn", "read-only-shell", "secret-approval", "secret-read"}
+TASK_ISSUE_RE = re.compile(r"issue_?(\d+)(?:_|$)")
+# Codex reads files through the shell, so a role that may read but has no shell keeps it for these commands only.
+READ_ONLY_ROLES = {"gatherer"}
+READ_COMMANDS = {"cat", "grep", "head", "ls", "nl", "pwd", "rg", "tail", "wc"}
+SED_PRINT_RE = re.compile(r"\d+(,\d+)?p")
+# Flags that make a search read hidden or ignored files, which is where secrets usually sit.
+WIDE_SEARCH_RE = {
+    "grep": re.compile(r"--(recursive|dereference-recursive|directories)(=|$)|-[A-Za-z]*[rRd]"),
+    "rg": re.compile(r"--(hidden|no-ignore[a-z-]*|unrestricted)(=|$)|-[A-Za-z]*[u.]"),
+}
+RG_RUNS_PROGRAMS_RE = re.compile(r"--(pre|pre-glob|hostname-bin|search-zip)(=|$)|-[A-Za-z]*z")
+SECRET_PATH_RE = re.compile(r"(^|/)(\.env(\.[^/]*)?|\.ssh|\.aws|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(pem|key))(/|$)")
 CLAUDE_WAIT_ADVICE = "rerun it with run_in_background, or hand the wait to a monitor agent"
-CODEX_WAIT_ADVICE = "start it and check back later, or hand the wait to a sub-agent"
+CODEX_WAIT_ADVICE = "start it with a short yield so it keeps running as a background terminal, and check back"
 ALIASES = {"sonnet", "haiku"}  # the standard and cheap tiers; opus and fable are the gated tier
 LOG_NAME = ".goblin-state/guard-log.jsonl"
 MIN_REASON_CHARS = 12
@@ -117,7 +137,98 @@ def model_findings(model, root, advice):
 def codex_dispatch_findings(tool_input, project, root=ROOT):
     # A model in the agent file takes precedence over one passed to the spawn call.
     model = codex_agent_model(project, tool_input.get("agent_type")) or tool_input.get("model")
-    return model_findings(model, root, "set `agent_type` to a role agent that pins one, or pass `model`")
+    found = model_findings(model, root, "set `agent_type` to a role agent that pins one, or pass `model`")
+    if tool_input.get("agent_type") in ROLES:
+        task = tool_input.get("task_name")
+        number = TASK_ISSUE_RE.match(task) if isinstance(task, str) else None
+        if not number:
+            found.append(("no-issue", "start `task_name` with the issue number, for example `issue31_build`"))
+        elif int(number.group(1)) == 0:
+            found.append(("issue-placeholder", "issue 0 is a placeholder; put the real issue number in `task_name`"))
+    return found
+
+
+# Commands that put a file's contents somewhere. Others (git check-ignore .env, ls) may name a secret file.
+CONTENT_COMMANDS = {"awk", "base64", "cat", "cp", "grep", "head", "less", "more", "nl", "od", "rg", "sed", "source"}
+CONTENT_COMMANDS |= {".", "scp", "strings", "tail", "type", "xxd", "Get-Content", "gc"}
+EXAMPLE_ENV_RE = re.compile(r"\.env\.(example|sample|template)$")
+
+
+def names_secret(text):
+    words = re.split(r"[\s\"'`=;|&<>(){},]+", text)
+    return any(SECRET_PATH_RE.search(w) and not EXAMPLE_ENV_RE.search(w) for w in words)
+
+
+def secret_findings(event):
+    """A second layer under the sandbox profile, which `-s` switches off and which never covers MCP tools."""
+    tool, args = event.get("tool_name"), event.get("tool_input")
+    if not isinstance(tool, str) or not isinstance(args, dict):
+        return []
+    if tool == "Bash":
+        command = args.get("command")
+        parts = re.split(r"[;|&\n]+", command) if isinstance(command, str) else []
+        hit = any(p.split()[0].rsplit("/", 1)[-1] in CONTENT_COMMANDS and names_secret(p) for p in parts if p.split())
+    elif tool.startswith("mcp__"):
+        hit = names_secret(json.dumps(args).replace("\\n", " "))
+    else:
+        hit = False
+    return [("secret-read", "this reads a file that may hold secrets; ask the human for what you need")] if hit else []
+
+
+def approval_findings(event):
+    """Codex is about to ask the human to run something outside the sandbox, where the secret-file denials end."""
+    command = (event.get("tool_input") or {}).get("command")
+    if isinstance(command, str) and any(SECRET_PATH_RE.search(w) for w in re.split(r"[\s\"'=;|&<>()]+", command)):
+        return [("secret-approval", "this would run outside the sandbox and names a secret file")]
+    return []
+
+
+def is_read_only(command):
+    """True for one plain read command. Anything that could chain, redirect, expand or run a program is refused. This
+    reads the text of a command, so it is a filter and not a sandbox."""
+    if not isinstance(command, str) or any(c in command for c in "$`\\\n\r{}"):
+        return False
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        words = list(lexer)
+    except ValueError:  # unbalanced quotes
+        return False
+    if not words or any(w and all(c in "();<>|&" for c in w) for w in words):
+        return False
+    name, args = words[0], words[1:]
+    if any(SECRET_PATH_RE.search(a) for a in args):
+        return False
+    if name == "sed":  # only `sed -n 1,80p file`: other sed scripts can write files and run commands
+        return (
+            len(args) >= 2
+            and args[0] == "-n"
+            and bool(SED_PRINT_RE.fullmatch(args[1]))
+            and not any(a.startswith("-") for a in args[2:])
+        )
+    if name == "rg" and any(RG_RUNS_PROGRAMS_RE.match(a) for a in args):
+        return False
+    if name in WIDE_SEARCH_RE and any(WIDE_SEARCH_RE[name].match(a) for a in args):
+        return False
+    return name in READ_COMMANDS
+
+
+def role_findings(event):
+    """A role sub-agent using a tool its role does not list. None of the roles lists MCP tools or agent dispatch."""
+    role, tool = event.get("agent_type"), event.get("tool_name")
+    if not event.get("agent_id") or role not in ROLES or not isinstance(tool, str):
+        return []
+    if tool.endswith(CODEX_SPAWN_SUFFIX):
+        return [("role-spawn", f"the {role} never dispatches agents; report back to the lead instead")]
+    if tool in ROLE_DENIED_TOOLS[role] or tool.startswith("mcp__"):
+        return [("role-tool", f"the {role} role does not have {tool}; report what you could not do under OPEN")]
+    command = (event.get("tool_input") or {}).get("command")
+    if tool == "Bash" and role in READ_ONLY_ROLES and not is_read_only(command):
+        allowed = ", ".join(sorted(READ_COMMANDS))
+        why = f"the {role} may only read: one of {allowed} or `sed -n 1,80p FILE`, with no pipes, redirects, "
+        return [("read-only-shell", why + "variables or secret files. Search folders with `rg`, not `grep -r`")]
+    return []
 
 
 def report_findings(event):
@@ -128,7 +239,11 @@ def report_findings(event):
     for m in re.finditer(r"^ISSUE:[ \t]*[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#(\d+)\b", text, re.M):
         if int(m.group(1)) > 0:
             return []
-    return [("report-no-issue", "the agent's report has no `ISSUE: owner/repo#N` line; check the brief named one")]
+    why = (
+        "the report has no `ISSUE: owner/repo#N` line. Add the issue the brief named. If it named none, say "
+        "`ISSUE: none in brief`; never make one up"
+    )
+    return [("report-no-issue", why)]
 
 
 def dispatch_findings(tool_input, project, root=ROOT):
@@ -197,6 +312,10 @@ def evaluate(event, root=ROOT, host="claude"):
     project = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
     if host == "codex" and event.get("hook_event_name") == "SubagentStop":
         return report_findings(event)
+    if host == "codex" and event.get("hook_event_name") == "PermissionRequest":
+        return approval_findings(event)
+    if host == "codex" and (found := role_findings(event) or secret_findings(event)):
+        return found
     if is_dispatch(tool, host):
         if host == "codex":
             return codex_dispatch_findings(tool_input, codex_project(project), root)
@@ -209,14 +328,19 @@ def evaluate(event, root=ROOT, host="claude"):
     return []
 
 
-def render(findings, mode, event_name="PreToolUse"):
+def render(findings, mode, event_name="PreToolUse", sent_back=False):
     """The JSON the hook prints, or an empty string for a clean call."""
     if not findings:
         return ""
     reason = "goblin guard: " + "; ".join(f"[{rule}] {msg}" for rule, msg in findings)
-    if event_name != "PreToolUse":  # after the fact: there is no call to deny
+    if event_name == "PermissionRequest":
+        decision = {"behavior": "deny", "message": reason}
+        return json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "decision": decision}})
+    if event_name != "PreToolUse":  # after the fact: there is no call to deny, but the agent can be sent back once
+        if mode == "block" and not sent_back:
+            return json.dumps({"decision": "block", "reason": reason})
         return json.dumps({"systemMessage": reason})
-    if mode == "block":
+    if mode == "block" or any(rule in ALWAYS_DENY for rule, _ in findings):
         return json.dumps(
             {
                 "hookSpecificOutput": {
@@ -243,17 +367,23 @@ def _log_tool(event, host):
         return "SubagentStop"
     if is_dispatch(tool, host):
         return "Agent" if host == "codex" else tool
-    return tool if tool in SHELL_TOOLS else "other"
+    if isinstance(tool, str) and tool.startswith("mcp__"):
+        return "mcp"  # the server and tool names stay out of the log
+    return tool if tool in SHELL_TOOLS | {"apply_patch"} else "other"
 
 
-def _decision(event, mode):
-    return "deny" if mode == "block" and event.get("hook_event_name") != "SubagentStop" else "warn"
+def _decision(event, mode, findings):
+    if event.get("hook_event_name") == "SubagentStop":
+        return "sent-back" if mode == "block" and not event.get("stop_hook_active") else "warn"
+    return "deny" if mode == "block" or any(rule in ALWAYS_DENY for rule, _ in findings) else "warn"
 
 
 def log_decision(project, event, findings, mode, host="claude"):
     """Append one counts-only line: no prompt, command or path text ever goes in the log. Best effort."""
     args = event.get("tool_input") or {}
     st = event.get("subagent_type") or args.get("subagent_type") or args.get("agent_type") or event.get("agent_type")
+    if any(rule in ALWAYS_DENY for rule, _ in findings):
+        st = event.get("agent_type")  # who broke the rule, not the role the call asked for
     st = st if isinstance(st, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}", st) else None
     record = {
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -261,7 +391,7 @@ def log_decision(project, event, findings, mode, host="claude"):
         "role": st,
         "mode": mode,
         "rules": [r for r, _ in findings],
-        "decision": "allow" if not findings else _decision(event, mode),
+        "decision": "allow" if not findings else _decision(event, mode, findings),
     }
     try:
         path = Path(project) / LOG_NAME
@@ -318,7 +448,8 @@ def main(argv=None, stdin=None, stdout=None):
         if args.host == "codex":
             project = codex_project(project)
         log_decision(project, event, findings, args.mode, args.host)
-    out = render(findings, args.mode, event.get("hook_event_name") or "PreToolUse")
+    event_name = event.get("hook_event_name") or "PreToolUse"
+    out = render(findings, args.mode, event_name, event.get("stop_hook_active") is True)
     if out:
         print(out, file=stdout)
     return 0

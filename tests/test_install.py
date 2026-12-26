@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -542,6 +543,9 @@ class Harden(HardenBase):
         self.installed("--harden", "--adapter", "codex")
         self.assertFalse((self.target / ".claude").exists())
         self.assertTrue((self.target / ".codex" / "rules" / "goblin.rules").is_file())
+        self.assertTrue((self.target / ".goblin" / "bin" / "codex_doctor.py").is_file())
+        config = tomllib.loads((self.target / ".codex" / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual(config["default_permissions"], "goblin")
         hooks = json.loads((self.target / ".codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
         self.assertIn("--host codex --mode warn", hooks["PreToolUse"][0]["hooks"][0]["command"])
         self.assertIn("SubagentStop", hooks)
@@ -564,6 +568,49 @@ class Harden(HardenBase):
         self.installed("--harden", "--guard-mode", "warn")
         self.assertIn("--mode warn", self.guard_entries()[0]["hooks"][0]["command"])
         self.assertEqual(len(self.guard_entries()), 1)
+
+
+class HardenCodexConfig(HardenBase):
+    def config(self):
+        return self.target / ".codex" / "config.toml"
+
+    def write_config(self, text):
+        self.config().parent.mkdir(exist_ok=True)
+        self.config().write_text(text, encoding="utf-8")
+
+    def install(self, *extra):
+        return self.run_install("--adapter", "codex", "--harden", "--apply", *extra)
+
+    def test_a_projects_own_config_is_kept_and_ours_added_around_it(self):
+        mine = 'model_verbosity = "low"\nweb_search = "cached"\n\n[agents]\nenabled = true\n'
+        self.write_config(mine)
+        code, _, err = self.install()
+        self.assertEqual(code, 0, err)
+        text = self.config().read_text(encoding="utf-8")
+        self.assertIn(mine, text)
+        data = tomllib.loads(text)
+        self.assertEqual((data["default_permissions"], data["web_search"]), ("goblin", "cached"))
+        self.assertEqual(data["permissions"]["goblin"]["extends"], ":workspace")
+        self.assertEqual(data["agents"], {"enabled": True})
+        code, out, _ = self.run_install("--adapter", "codex", "--harden", "--status")
+        self.assertEqual(code, 0, out)
+
+    def test_a_config_that_sets_the_sandbox_is_refused_and_nothing_is_written(self):
+        for mine in ('sandbox_mode = "read-only"\n', 'default_permissions = ":workspace"\n', "not toml ["):
+            self.write_config(mine)
+            before = tree(self.target)
+            code, _, _ = self.install()
+            self.assertEqual(code, 3, mine)
+            self.assertEqual(tree(self.target), before)
+
+    def test_an_edited_goblin_section_is_not_replaced(self):
+        self.write_config("[agents]\nenabled = true\n")
+        self.install()
+        text = self.config().read_text(encoding="utf-8").replace('"~/.aws" = "deny"\n', "")
+        self.config().write_text(text, encoding="utf-8")
+        code, _, _ = self.install("--update")
+        self.assertEqual(code, 3)
+        self.assertEqual(self.config().read_text(encoding="utf-8"), text)
 
 
 class HardenSettings(HardenBase):

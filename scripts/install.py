@@ -42,6 +42,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -91,6 +92,8 @@ GUARD_SCRIPT = ".goblin/bin/goblin_guard.py"
 SETTINGS = ".claude/settings.json"
 CODEX_HOOKS = ".codex/hooks.json"
 CODEX_RULES = ".codex/rules/goblin.rules"
+CODEX_DOCTOR = ".goblin/bin/codex_doctor.py"
+CODEX_CONFIG = ".codex/config.toml"
 HARDEN_COPIES = {
     GUARD_SCRIPT: "scripts/goblin_guard.py",
     ".goblin/bin/secret_scan.py": "scripts/secret_scan.py",
@@ -368,6 +371,53 @@ def plan_settings(target: Path, guard_mode: str | None, host: str = "claude") ->
     return Item("json", rel, "merge", "add what is missing: " + what.format(mode), text, "", raw)
 
 
+CONFIG_TOP = "# goblin:begin (keys) - installed by GOBLIN, do not edit inside the markers"
+CONFIG_TABLES = "# goblin:begin (tables) - installed by GOBLIN, do not edit inside the markers"
+CONFIG_END = "# goblin:end"
+CONFIG_BLOCK_RE = re.compile(
+    rf"(?:{re.escape(CONFIG_TOP)}|{re.escape(CONFIG_TABLES)})\n.*?\n{re.escape(CONFIG_END)}\n", re.S
+)
+
+
+def plan_codex_config(target: Path, ours: str, manifest: dict) -> Item:
+    """Create .codex/config.toml, or add GOBLIN's keys and tables around a project's own settings. Top-level keys go
+    first and tables last, so the project's text is kept as it is."""
+    rel, dest = CODEX_CONFIG, target / CODEX_CONFIG
+    if path_problem(target, rel) or not dest.is_file() or rel in manifest["files"] or dest.stat().st_size > MAX_BYTES:
+        return plan_file(target, rel, ours, manifest)
+    raw = dest.read_bytes()
+    try:
+        text = raw.decode("utf-8")
+        crlf, lf = "\r\n" in text, text.replace("\r\n", "\n")
+        if lf == ours:
+            return plan_file(target, rel, ours, manifest)
+        theirs = CONFIG_BLOCK_RE.sub("", lf)
+        mine, user = tomllib.loads(ours), tomllib.loads(theirs)
+    except (UnicodeDecodeError, ValueError):
+        return Item("block", rel, "unsafe", "not valid TOML; fix it by hand", "", "", raw)
+    present = "".join(CONFIG_BLOCK_RE.findall(lf))
+    if present and manifest["blocks"].get(rel) != sha(present):
+        return Item("block", rel, "collision", "GOBLIN's marked settings were edited", "", "", raw)
+    clash = [k for k in ("sandbox_mode", "default_permissions") if k in user]
+    if "goblin" in user.get("permissions", {}):
+        clash.append("permissions.goblin")
+    if clash:
+        return Item("block", rel, "collision", f"already sets {', '.join(clash)}; merge it by hand", "", "", raw)
+    keys = [f"{k} = {json.dumps(v)}" for k, v in mine.items() if not isinstance(v, dict) and k not in user]
+    top = "\n".join([CONFIG_TOP, *keys, CONFIG_END]) + "\n"
+    tables = f"{CONFIG_TABLES}\n{ours[ours.index('[permissions.goblin]') :].rstrip()}\n{CONFIG_END}\n"
+    merged = top + theirs + ("" if not theirs or theirs.endswith("\n") else "\n") + tables
+    digest = sha(top + tables)
+    try:
+        tomllib.loads(merged)
+    except ValueError:
+        return Item("block", rel, "collision", "the settings cannot be merged safely; do it by hand", "", digest, raw)
+    if merged == lf:
+        return Item("block", rel, "current", "GOBLIN's settings present", "", digest, raw)
+    state = "stale" if present else "merge"
+    return Item("block", rel, state, "keep your settings and add GOBLIN's", _eol(merged, crlf), digest, raw)
+
+
 def plan_harden(root: Path, target: Path, adapters: list[str], manifest: dict, guard_mode: str | None) -> list[Item]:
     items = [
         plan_file(target, rel, harden_text(root, src), manifest, executable=rel in EXECUTABLE)
@@ -379,6 +429,8 @@ def plan_harden(root: Path, target: Path, adapters: list[str], manifest: dict, g
         items.append(plan_settings(target, guard_mode))
     if "codex" in adapters:
         items.append(plan_file(target, CODEX_RULES, harden_text(root, "templates/harden/goblin.rules"), manifest))
+        items.append(plan_codex_config(target, harden_text(root, "templates/harden/codex-config.toml"), manifest))
+        items.append(plan_file(target, CODEX_DOCTOR, harden_text(root, "scripts/codex_doctor.py"), manifest))
         items.append(plan_settings(target, guard_mode, "codex"))
     return items
 
@@ -494,7 +546,8 @@ CODEX_NEXT_STEPS = """
 For Codex, also:
   a. Commit .codex/ with the rest.
   b. Open Codex in the project and trust the project. Untrusted, it ignores the agents, hook and rules.
-  c. Run /hooks and trust the GOBLIN hooks. Until then Codex skips them, with no error."""
+  c. Run /hooks and trust the GOBLIN hooks. Until then Codex skips them, with no error.
+  d. Start Codex with `python3 .goblin/bin/codex_doctor.py --launch`: it refuses if a guardrail is off."""
 
 
 GITLEAKS_NOTE = """
