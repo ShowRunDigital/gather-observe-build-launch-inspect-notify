@@ -151,7 +151,7 @@ On Windows use `python` or `py` in place of `python3`.
 | Change a rule every helper follows | `policies/<name>.md` | Run the generator. A new policy file is only used once it is named in `BASE_POLICIES` or `SHELL_POLICIES` in `scripts/generate.py`. |
 | Change a sentence several roles share | `fragments/<name>.md`, used in a role as a line `{{fragment:name}}`. Edit the fragment once, not the copies. | Run the generator |
 | Change the job card or the foreman's prompt | `templates/brief.md`, `templates/warchief.md` | Re-run `scripts/install.py --update --apply` on each project |
-| Change which model each tier uses | `models.json`. The OpenAI entries are placeholders until you set exact ids. | The guard hook only accepts models listed here |
+| Change which model each tier uses | `models.json`. Run the generator afterwards; both hosts' agent files carry the model. | The guard hook only accepts models listed here |
 | Change CI or the security checks | `.github/workflows/`. Pin every action to a full commit SHA with a version comment (a test enforces it). | Open a pull request; CI must pass |
 
 ### Setting up your own checkout

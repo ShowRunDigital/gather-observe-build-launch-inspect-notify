@@ -3,11 +3,11 @@
   "tiers": {
     "standard": {
       "claude": "claude-sonnet-5-5",
-      "openai": "TODO-set-an-exact-openai-model-id"
+      "openai": "gpt-6.2-sol"
     },
     "cheap": {
       "claude": "claude-haiku-5-5",
-      "openai": "TODO-set-an-exact-openai-model-id"
+      "openai": "gpt-6-luna"
     }
   }
 }

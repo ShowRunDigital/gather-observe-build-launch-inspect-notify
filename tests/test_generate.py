@@ -85,8 +85,23 @@ class TestRendering(unittest.TestCase):
         for rel, text in self.out.items():
             if rel.endswith(".toml"):
                 data = tomllib.loads(text)
-                self.assertEqual(set(data), {"name", "description", "developer_instructions"}, rel)
+                self.assertLessEqual({"name", "description", "model", "developer_instructions"}, set(data), rel)
+                self.assertLessEqual(set(data), {"name", "description", "model", "developer_instructions", "features"})
                 self.assertIn("Codex capability notes", data["developer_instructions"])
+
+    def test_codex_agents_pin_the_model_of_their_tier(self):
+        models = generate.load_models(REPO)
+        for role in generate.load_roles(REPO):
+            data = tomllib.loads(self.out[f".codex/agents/{role['name']}.toml"])
+            self.assertEqual(data["model"], models[role["tier"]]["openai"], role["name"])
+            self.assertNotIn("TODO", data["model"])
+
+    def test_codex_shell_is_off_only_for_the_gatherer(self):
+        gatherer = tomllib.loads(self.out[".codex/agents/gatherer.toml"])
+        self.assertEqual(gatherer["features"], {"shell_tool": False})
+        self.assertIn("report that under OPEN", gatherer["developer_instructions"])
+        for role in ("builder", "inspector"):
+            self.assertNotIn("features", tomllib.loads(self.out[f".codex/agents/{role}.toml"]))
 
     def test_every_output_is_owned_and_lf_only(self):
         for rel, text in self.out.items():
