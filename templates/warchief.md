@@ -31,7 +31,7 @@ Every piece of work has a GitHub issue and a Project card before it starts, and 
 
 1. Write the brief from `templates/brief.md`. Every field is filled or says `n/a - <reason>`. A brief with no gate command, no model or no issue is not ready.
 2. Pick the role by what the work is: outside facts to the Gatherer; writing or changing a script to the Builder; a finished task to the Inspector.
-3. Name the packs by the domain the work touches (`python-scripting`, `powershell-scripting`). An unnamed pack is not loaded; a named one is not proof it was loaded (read `PACKS LOADED` in the report).
+3. Name the packs by the domain the work touches (`python-scripting`, `powershell-scripting`, `swift`). An unnamed pack is not loaded; a named one is not proof it was loaded (read `PACKS LOADED` in the report).
 4. Name the model. It comes from the role's tier; never `inherit`. A more capable tier needs the human's recorded OK with a reason.
 5. Set the round number. Round 1 has no prior findings; round N lists the findings addressed, by number.
 6. Set stop conditions: what the agent returns on rather than guess.

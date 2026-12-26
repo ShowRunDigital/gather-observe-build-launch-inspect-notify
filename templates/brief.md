@@ -22,7 +22,7 @@ research: n/a - editing the repository's own files; no outside facts needed
 - Outcome and who uses it:
 - In scope / non-goals:
 - Acceptance criteria, with observable examples (input and expected output):
-- Language and runtime (Python version, or Windows PowerShell 5.1 / PowerShell 7), target OS:
+- Language and runtime (Python version, Windows PowerShell 5.1 / PowerShell 7, or Swift and iOS versions), target OS:
 - Base commit, branch or worktree (absolute path) and permitted files:
 - Fix round number and prior findings: round 1 (none) | round N addressing findings <numbers> from <report>. A third round on the same finding class is not dispatched; the Warchief escalates instead.
 - Domain packs to load (from packs/): <names, or none>. The report must say which it loaded.

@@ -7,7 +7,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import generate  # noqa: E402
 
-REQUIRED_PACKS = {"python-scripting", "powershell-scripting"}
+REQUIRED_PACKS = {"python-scripting", "powershell-scripting", "swift"}
 
 
 class TestPacks(unittest.TestCase):
@@ -32,6 +32,7 @@ class TestPacks(unittest.TestCase):
     def test_the_dry_run_rule_is_present_in_each_scripting_pack(self):
         self.assertIn("--dry-run", self.packs["python-scripting"]["body"])
         self.assertIn("-WhatIf", self.packs["powershell-scripting"]["body"])
+        self.assertIn("--dry-run", self.packs["swift"]["body"])
 
     def test_packs_hold_no_real_looking_hosts_or_home_paths(self):
         for name, pack in self.packs.items():
