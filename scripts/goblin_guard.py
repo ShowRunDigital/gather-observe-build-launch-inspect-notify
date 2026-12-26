@@ -55,7 +55,7 @@ WIDE_SEARCH_RE = {
     "rg": re.compile(r"--(hidden|no-ignore[a-z-]*|unrestricted)(=|$)|-[A-Za-z]*[u.]"),
 }
 RG_RUNS_PROGRAMS_RE = re.compile(r"--(pre|pre-glob|hostname-bin|search-zip)(=|$)|-[A-Za-z]*z")
-SECRET_PATH_RE = re.compile(r"(^|/)(\.env(\.[^/]*)?|\.ssh|\.aws|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(pem|key))(/|$)")
+PROTECTED_PATH_RE = re.compile(r"(^|/)(\.env(\.[^/]*)?|\.ssh|\.aws|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(pem|key))(/|$)")
 CLAUDE_WAIT_ADVICE = "rerun it with run_in_background, or hand the wait to a monitor agent"
 CODEX_WAIT_ADVICE = "start it with a short yield so it keeps running as a background terminal, and check back"
 ALIASES = {"sonnet", "haiku"}  # the standard and cheap tiers; opus and fable are the gated tier
@@ -154,12 +154,12 @@ CONTENT_COMMANDS |= {".", "scp", "strings", "tail", "type", "xxd", "Get-Content"
 EXAMPLE_ENV_RE = re.compile(r"\.env\.(example|sample|template)$")
 
 
-def names_secret(text):
+def names_protected_file(text):
     words = re.split(r"[\s\"'`=;|&<>(){},]+", text)
-    return any(SECRET_PATH_RE.search(w) and not EXAMPLE_ENV_RE.search(w) for w in words)
+    return any(PROTECTED_PATH_RE.search(w) and not EXAMPLE_ENV_RE.search(w) for w in words)
 
 
-def secret_findings(event):
+def protected_file_findings(event):
     """A second layer under the sandbox profile, which `-s` switches off and which never covers MCP tools."""
     tool, args = event.get("tool_name"), event.get("tool_input")
     if not isinstance(tool, str) or not isinstance(args, dict):
@@ -167,9 +167,11 @@ def secret_findings(event):
     if tool == "Bash":
         command = args.get("command")
         parts = re.split(r"[;|&\n]+", command) if isinstance(command, str) else []
-        hit = any(p.split()[0].rsplit("/", 1)[-1] in CONTENT_COMMANDS and names_secret(p) for p in parts if p.split())
+        hit = any(
+            p.split()[0].rsplit("/", 1)[-1] in CONTENT_COMMANDS and names_protected_file(p) for p in parts if p.split()
+        )
     elif tool.startswith("mcp__"):
-        hit = names_secret(json.dumps(args).replace("\\n", " "))
+        hit = names_protected_file(json.dumps(args).replace("\\n", " "))
     else:
         hit = False
     return [("secret-read", "this reads a file that may hold secrets; ask the human for what you need")] if hit else []
@@ -178,7 +180,7 @@ def secret_findings(event):
 def approval_findings(event):
     """Codex is about to ask the human to run something outside the sandbox, where the secret-file denials end."""
     command = (event.get("tool_input") or {}).get("command")
-    if isinstance(command, str) and any(SECRET_PATH_RE.search(w) for w in re.split(r"[\s\"'=;|&<>()]+", command)):
+    if isinstance(command, str) and any(PROTECTED_PATH_RE.search(w) for w in re.split(r"[\s\"'=;|&<>()]+", command)):
         return [("secret-approval", "this would run outside the sandbox and names a secret file")]
     return []
 
@@ -198,7 +200,7 @@ def is_read_only(command):
     if not words or any(w and all(c in "();<>|&" for c in w) for w in words):
         return False
     name, args = words[0], words[1:]
-    if any(SECRET_PATH_RE.search(a) for a in args):
+    if any(PROTECTED_PATH_RE.search(a) for a in args):
         return False
     if name == "sed":  # only `sed -n 1,80p file`: other sed scripts can write files and run commands
         return (
@@ -314,7 +316,7 @@ def evaluate(event, root=ROOT, host="claude"):
         return report_findings(event)
     if host == "codex" and event.get("hook_event_name") == "PermissionRequest":
         return approval_findings(event)
-    if host == "codex" and (found := role_findings(event) or secret_findings(event)):
+    if host == "codex" and (found := role_findings(event) or protected_file_findings(event)):
         return found
     if is_dispatch(tool, host):
         if host == "codex":
