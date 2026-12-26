@@ -497,6 +497,20 @@ class Harden(HardenBase):
         for pattern in (".env", "*.pem", "id_rsa*", ".goblin-state/", ".claude/settings.json.bak-*"):
             self.assertIn(pattern, text.split("\n"))
 
+    @unittest.skipUnless(shutil.which("ruff"), "ruff is not installed")
+    def test_a_strict_ruff_gate_skips_goblin_files_but_still_checks_the_project(self):
+        self.installed("--harden")
+        (self.target / "pyproject.toml").write_text('[tool.ruff.lint]\nselect = ["ALL"]\n', encoding="utf-8")
+        (self.target / "own.py").write_text("import os\n", encoding="utf-8")
+        done = subprocess.run(
+            [shutil.which("ruff"), "check", "--no-cache", "--output-format", "concise", "."],
+            cwd=self.target,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("own.py", done.stdout)
+        self.assertNotIn(".goblin", done.stdout)
+
     def test_a_crlf_gitignore_stays_crlf(self):
         (self.target / ".gitignore").write_bytes(b"node_modules/\r\n")
         self.installed("--harden")

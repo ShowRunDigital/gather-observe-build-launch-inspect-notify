@@ -1,0 +1,3 @@
+# Installed by GOBLIN. The scripts under .goblin/ are vendored: GOBLIN lints them in its own repository, and editing
+# them here would stop `install.py --update` from replacing them. This keeps them out of this project's Ruff gate.
+exclude = ["**/*.py"]
