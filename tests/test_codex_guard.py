@@ -161,6 +161,23 @@ class InspectorFindings(unittest.TestCase):
             self.assertIn('"deny"', done.stdout, done.stderr)
 
 
+class CodexForcePush(unittest.TestCase):
+    def test_a_force_push_is_denied_wherever_the_flag_sits(self):
+        for command in (
+            "git push origin main --force",
+            "git push --force-with-lease=main",
+            "git push origin +main",
+            "git -C . push -f",
+            "git push -uf origin x",
+            "cd x && env git push --mirror",
+        ):
+            self.assertEqual(rules({"tool_name": "Bash", "tool_input": {"command": command}}), ["force-push"], command)
+
+    def test_an_ordinary_push_is_not(self):
+        for command in ("git push -u origin fix-force", "git push origin main", "git log --grep=--force", "rm -f x"):
+            self.assertEqual(rules({"tool_name": "Bash", "tool_input": {"command": command}}), [], command)
+
+
 class CodexReportsAndWaits(unittest.TestCase):
     def stop(self, text, agent_type="builder"):
         return {"hook_event_name": "SubagentStop", "agent_type": agent_type, "last_assistant_message": text}

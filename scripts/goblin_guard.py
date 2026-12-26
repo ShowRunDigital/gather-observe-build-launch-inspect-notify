@@ -44,7 +44,7 @@ CODEX_SPAWN_SUFFIX = "spawn_agent"  # observed as `collaborationspawn_agent` on 
 ROLES = {"gatherer", "builder", "inspector"}
 # What each role's `tools:` line in roles/ leaves out, as Codex tool names. A test keeps this in step with roles/.
 ROLE_DENIED_TOOLS = {"gatherer": {"apply_patch"}, "inspector": {"apply_patch"}, "builder": set()}
-ALWAYS_DENY = {"role-tool", "role-spawn", "read-only-shell", "secret-approval", "secret-read"}
+ALWAYS_DENY = {"role-tool", "role-spawn", "read-only-shell", "secret-approval", "secret-read", "force-push"}
 TASK_ISSUE_RE = re.compile(r"issue_?(\d+)(?:_|$)")
 # Codex reads files through the shell, so a role that may read but has no shell keeps it for these commands only.
 READ_ONLY_ROLES = {"gatherer"}
@@ -212,6 +212,32 @@ def reads_contents(part):
     return False
 
 
+def is_force_push(part):
+    """True for `git push` with a force flag or a `+` refspec, wherever it sits on the line."""
+    words = [w.lstrip("({").rstrip(")}") for w in part.split()]
+    while words and (not words[0] or words[0] in WRAPPERS or words[0].startswith("-") or "=" in words[0]):
+        words = words[1:]
+    if not words or words[0].rsplit("/", 1)[-1] != "git":
+        return False
+    rest = words[1:]
+    while rest and rest[0].startswith("-"):  # git's own options, before the subcommand
+        rest = rest[2:] if rest[0] in ("-C", "-c", "--git-dir", "--work-tree") else rest[1:]
+    if not rest or rest[0] != "push":
+        return False
+    return any(a.startswith(("--force", "+", "--mirror")) or re.match(r"-[A-Za-z]*f", a) for a in rest[1:])
+
+
+def force_push_findings(event):
+    """Command rules match only the start of a command, so `git push origin main --force` gets past them."""
+    args = event.get("tool_input")
+    command = args.get("command") if isinstance(args, dict) else None
+    if event.get("tool_name") != "Bash" or not isinstance(command, str):
+        return []
+    if not any(is_force_push(p) for p in re.split(r"[;|&\n]+", shell_text(command))):
+        return []
+    return [("force-push", "a force push rewrites published history. Ask the user to run it themselves.")]
+
+
 def protected_file_findings(event):
     """A second layer under the sandbox profile, which `-s` switches off and which never covers MCP tools."""
     tool, args = event.get("tool_name"), event.get("tool_input")
@@ -371,8 +397,10 @@ def evaluate(event, root=ROOT, host="claude"):
         return report_findings(event)
     if host == "codex" and event.get("hook_event_name") == "PermissionRequest":
         return approval_findings(event)
-    if host == "codex" and (found := role_findings(event) or protected_file_findings(event)):
-        return found
+    if host == "codex":
+        found = role_findings(event) or protected_file_findings(event) or force_push_findings(event)
+        if found:
+            return found
     if is_dispatch(tool, host):
         if host == "codex":
             return codex_dispatch_findings(tool_input, codex_project(project), root)
