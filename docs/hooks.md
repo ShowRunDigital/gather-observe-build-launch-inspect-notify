@@ -53,6 +53,7 @@ What differs from Claude Code, measured on codex-cli 0.180.0 on macOS:
 | Model rules | The role agent file's model, else the spawn call's `model`. Neither gives `no-model`. |
 | Issue rules | The brief reaches the hook encrypted, so `no-issue` checks the spawn's `task_name`, which must start `issue<N>_` for a role agent. `report-no-issue` checks the report's `ISSUE:` line afterwards; block mode sends it back once. |
 | Secret reads | `secret-read` denies a reading command, or an MCP call, that names a secret file, for every agent and in warn mode too. It still applies when `-s` drops the sandbox profile. It matches text, so a disguised name gets past it. |
+| Force push | `force-push` denies `git push` with `--force`, `-f`, `--mirror` or a `+` refspec anywhere on the line, in warn mode too. The command rules only match the start of a command. It matches text, so branch protection is still what stops a force push. |
 | Approvals | `secret-approval` denies a request to run, outside the sandbox, a command that names a secret file. Codex also tells the model not to ask for this when a profile denies the read, so the hook is a backstop and has not fired in a live run. It matches command text only. |
 | `lead-wait` | Same patterns. Sub-agent commands carry `agent_id` and are skipped. |
 | Block mode | A denied shell command or spawn does not run. A role report with no `ISSUE:` line is sent back once. |
