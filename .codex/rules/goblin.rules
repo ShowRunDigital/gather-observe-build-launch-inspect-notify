@@ -40,7 +40,7 @@ prefix_rule(
 )
 
 prefix_rule(
-    pattern = ["rm", "-rf"],
+    pattern = ["rm", ["-rf", "-fr", "-Rf"]],
     decision = "forbidden",
     justification = "GOBLIN: remove named files, or ask the human.",
     match = ["rm -rf build"],

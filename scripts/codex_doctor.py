@@ -14,6 +14,7 @@ Standard library only, Python 3.11+.
 import argparse
 import json
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -29,7 +30,20 @@ PROFILE = "goblin"
 # Only these may follow --launch. Anything else could replace the sandbox, the config or the hook trust checks.
 SAFE_FLAGS = {"--search", "--no-alt-screen", "--last"}
 SAFE_VALUE_FLAGS = {"-m", "--model", "-a", "--ask-for-approval"}
-OTHER_PROGRAMS = {"sandbox", "app", "app-server", "cloud", "mcp", "plugin"}
+SESSION_COMMANDS = {"resume", "fork"}
+MATCHERS = {
+    "preToolUse": "Bash|apply_patch|mcp__.*|.*spawn_agent",
+    "permissionRequest": "Bash",
+    "subagentStop": "gatherer|builder|inspector",
+}
+ROOT_EXPR = r'"\$\(git rev-parse --show-toplevel 2>/dev/null \|\| pwd\)/(?:scripts|\.goblin/bin)/goblin_guard\.py"'
+RUN_EXPR = ROOT_EXPR + r" --host codex --mode (?:warn|block)"
+COMMAND_RE = re.compile(rf"python3 {RUN_EXPR} \|\| python {RUN_EXPR} \|\| true")
+# Windows runs the other variant: a python -c loader naming the same script, host and mode.
+WINDOWS_RE = re.compile(
+    r"""python -c "import os,runpy,subprocess,sys;[^"]*/goblin_guard\.py'\);"""
+    r'''sys\.argv=\[p,'--host','codex','--mode','(?:warn|block)'\];[^"]*"'''
+)
 
 
 class CannotAsk(Exception):
@@ -101,6 +115,16 @@ def hook_problems(hooks):
     problems = []
     for event in EVENTS:
         ours = [h for h in hooks if h.get("eventName") == event and GUARD in str(h.get("command", ""))]
+        exact = [
+            h
+            for h in ours
+            if (COMMAND_RE.fullmatch(str(h.get("command"))) or WINDOWS_RE.fullmatch(str(h.get("command"))))
+            and h.get("matcher") == MATCHERS[event]
+        ]
+        if ours and not exact:
+            problems.append(f"the GOBLIN {event} hook is not as installed: re-run the installer, then /hooks")
+            continue
+        ours = exact
         if not ours:
             problems.append(f"no GOBLIN {event} hook: install with --harden, and trust the project in Codex")
         elif not any(h.get("enabled") and h.get("trustStatus") in TRUSTED for h in ours):
@@ -152,12 +176,18 @@ def canary(codex, project, run=subprocess.run):
 
 
 def unsafe_argument(extra):
-    """The first word after --launch that is not known to be harmless, or None."""
-    words = iter(extra)
+    """The first word after --launch that is not known to be harmless, or None. A word is allowed only if it is a
+    listed flag, `resume` or `fork` and what follows them, or a prompt (it has a space, so it is no subcommand)."""
+    words, session = iter(extra), False
     for word in words:
         if word in SAFE_VALUE_FLAGS:
             next(words, None)
-        elif (word.startswith("-") and word not in SAFE_FLAGS) or word in OTHER_PROGRAMS:
+        elif word.startswith("-"):
+            if word not in SAFE_FLAGS:
+                return word
+        elif word in SESSION_COMMANDS:
+            session = True
+        elif not session and " " not in word:
             return word
     return None
 

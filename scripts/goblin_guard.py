@@ -53,15 +53,20 @@ SED_PRINT_RE = re.compile(r"\d+(,\d+)?p")
 # Flags that make a search read hidden or ignored files, which is where secrets usually sit.
 WIDE_SEARCH_RE = {
     "grep": re.compile(r"--(recursive|dereference-recursive|directories)(=|$)|-[A-Za-z]*[rRd]"),
-    "rg": re.compile(r"--(hidden|no-ignore[a-z-]*|unrestricted)(=|$)|-[A-Za-z]*[u.]"),
+    # A glob given to rg overrides its hidden and ignore filtering.
+    "rg": re.compile(r"--(hidden|no-ignore[a-z-]*|unrestricted|glob|iglob)(=|$)|-[A-Za-z]*[u.g]"),
 }
 RG_RUNS_PROGRAMS_RE = re.compile(r"--(pre|pre-glob|hostname-bin|search-zip)(=|$)|-[A-Za-z]*z")
 # Case is ignored: on macOS and Windows `.ENV` opens the same file as `.env`.
 PROTECTED_PATH_RE = re.compile(
-    r"(^|/)(\.env(\.[^/]*)?|\.ssh|\.aws|id_rsa[^/]*|id_ed25519[^/]*|[^/]*\.(pem|key))(/|$)", re.I
+    r"(^|/)(\.env(\.[^/]*)?|\.envrc|\.ssh|\.aws|\.netrc|\.pgpass|\.npmrc|\.git-credentials|credentials\.json"
+    r"|id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx)"
+    r"|\.codex/auth\.json|\.config/gh/hosts\.yml|\.docker/config\.json|\.kube/config|\.git/config)(/|$)",
+    re.I,
 )
 # A hidden-file wildcard such as `.en*` is refused when it could expand to one of these.
-HIDDEN_PROTECTED = (".env", ".env.local", ".ssh", ".aws")
+HIDDEN_PROTECTED = (".env", ".env.local", ".envrc", ".ssh", ".aws", ".netrc")
+NAMED_PROTECTED = ("id_rsa", "id_ed25519", "id_ecdsa", "credentials")
 CLAUDE_WAIT_ADVICE = "rerun it with run_in_background, or hand the wait to a monitor agent"
 CODEX_WAIT_ADVICE = "start it with a short yield so it keeps running as a background terminal, and check back"
 ALIASES = {"sonnet", "haiku"}  # the standard and cheap tiers; opus and fable are the gated tier
@@ -155,17 +160,37 @@ def codex_dispatch_findings(tool_input, project, root=ROOT):
 
 
 # Commands that put a file's contents somewhere. Others (git check-ignore .env, ls) may name a secret file.
+# Words that run another command: the reader behind them is what counts.
+WRAPPERS = {"env", "time", "command", "builtin", "exec", "xargs", "sudo", "nice", "nohup", "bash", "sh", "zsh"}
 CONTENT_COMMANDS = {"awk", "base64", "cat", "cp", "grep", "head", "less", "more", "nl", "od", "rg", "sed", "source"}
-CONTENT_COMMANDS |= {".", "scp", "strings", "tail", "type", "xxd", "Get-Content", "gc"}
+CONTENT_COMMANDS |= {"scp", "strings", "tail", "type", "xxd", "Get-Content", "gc", "sort", "diff", "tr", "cut", "tac"}
+CONTENT_COMMANDS |= {"jq", "vim", "vi", "nano", "curl", "bat", "rev", "uniq", "comm", "paste", "dd", "tar", "zip"}
 EXAMPLE_ENV_RE = re.compile(r"\.env\.(example|sample|template)$")
 
 
+def could_expand_to_protected(part):
+    """True when a wildcard path component could name a protected file. A bare `*` or `*.md` is not flagged."""
+    if not any(c in part for c in "*?["):
+        return False
+    if part.startswith("."):
+        return any(fnmatch(name, part) for name in HIDDEN_PROTECTED)
+    stem, dot, ext = part.rpartition(".")
+    if dot and any(fnmatch(e, ext) for e in ("pem", "key")):
+        return True
+    return len(re.sub(r"\[[^\]]*\]|[*?]", "", part)) >= 2 and any(fnmatch(name, part) for name in NAMED_PROTECTED)
+
+
 def is_protected_word(word):
-    """True for a protected path, or a wildcard on a hidden name that could expand to one."""
-    if PROTECTED_PATH_RE.search(word):
-        return not EXAMPLE_ENV_RE.search(word)
-    name = word.rsplit("/", 1)[-1].lower()
-    return name.startswith(".") and any(c in name for c in "*?[") and any(fnmatch(p, name) for p in HIDDEN_PROTECTED)
+    """True for a protected path, also when it is glued to a flag (`--glob=.env`, `-g.env`, `f=@.env`)."""
+    values = [word, word.rsplit("=", 1)[-1].lstrip("@")]
+    if word.startswith("-") and not word.startswith("--"):
+        values.append(word[2:])
+    for value in values:
+        if PROTECTED_PATH_RE.search(value) and not EXAMPLE_ENV_RE.search(value):
+            return True
+        if any(could_expand_to_protected(part) for part in value.lower().split("/")):
+            return True
+    return False
 
 
 def shell_text(command):
@@ -178,6 +203,15 @@ def names_protected_file(text):
     return any(is_protected_word(w) for w in words)
 
 
+def reads_contents(part):
+    """True when this part runs a command that reads a file, also behind `env`, `bash -c`, `(` and the like."""
+    for word in part.split():
+        name = word.lstrip("({").rsplit("/", 1)[-1]
+        if name and name not in WRAPPERS and not name.startswith("-") and "=" not in name:
+            return name == "." or name in CONTENT_COMMANDS or "<" in part
+    return False
+
+
 def protected_file_findings(event):
     """A second layer under the sandbox profile, which `-s` switches off and which never covers MCP tools."""
     tool, args = event.get("tool_name"), event.get("tool_input")
@@ -186,9 +220,7 @@ def protected_file_findings(event):
     if tool == "Bash":
         command = args.get("command")
         parts = re.split(r"[;|&\n]+", shell_text(command)) if isinstance(command, str) else []
-        hit = any(
-            p.split()[0].rsplit("/", 1)[-1] in CONTENT_COMMANDS and names_protected_file(p) for p in parts if p.split()
-        )
+        hit = any(reads_contents(p) and names_protected_file(p) for p in parts)
     elif tool.startswith("mcp__"):
         hit = names_protected_file(json.dumps(args).replace("\\n", " "))
     else:
@@ -219,6 +251,9 @@ def is_read_only(command):
     if not words or any(w and all(c in "();<>|&" for c in w) for w in words):
         return False
     name, args = words[0], words[1:]
+    follows = name == "tail" and any(re.match(r"-[A-Za-z]*[fF]|--follow", a) for a in args)
+    if follows or any(a.startswith("/dev/") for a in args):
+        return False  # these never finish
     if any(is_protected_word(a) for a in args):
         return False
     if name == "sed":  # only `sed -n 1,80p file`: other sed scripts can write files and run commands
@@ -330,7 +365,8 @@ def evaluate(event, root=ROOT, host="claude"):
     """The list of (rule, message) findings for one hook event."""
     tool = event.get("tool_name")
     tool_input = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
-    project = event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
+    cwd = event.get("cwd")
+    project = (cwd if isinstance(cwd, str) else None) or os.environ.get("CLAUDE_PROJECT_DIR") or "."
     if host == "codex" and event.get("hook_event_name") == "SubagentStop":
         return report_findings(event)
     if host == "codex" and event.get("hook_event_name") == "PermissionRequest":
@@ -465,7 +501,8 @@ def main(argv=None, stdin=None, stdout=None):
         print(json.dumps({"systemMessage": msg}), file=stdout)
         return 0
     if findings or is_dispatch(event.get("tool_name"), args.host):
-        project = event.get("cwd") or args.project
+        cwd = event.get("cwd")
+        project = cwd if isinstance(cwd, str) and cwd and "\0" not in cwd else args.project
         if args.host == "codex":
             project = codex_project(project)
         log_decision(project, event, findings, args.mode, args.host)
